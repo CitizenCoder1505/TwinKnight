@@ -7,6 +7,19 @@ public class ChessBoard {
 
     public ChessBoard() {}
 
+    /** Shallow-copy constructor (pieces are immutable in this project). */
+    public ChessBoard(ChessBoard other) {
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                this.grid[r][c] = other.grid[r][c];
+            }
+        }
+    }
+
+    public ChessBoard copy() {
+        return new ChessBoard(this);
+    }
+
     public boolean inBounds(Pos p) {
         return p != null && p.row() >= 0 && p.row() < 8 && p.col() >= 0 && p.col() < 8;
     }
