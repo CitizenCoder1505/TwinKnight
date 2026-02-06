@@ -4,20 +4,9 @@ import twinknight.pieces.*;
 
 import java.util.*;
 
-/**
- * Full rules (project version):
- * - Legal moves that don't leave your king in check
- * - Check / checkmate / stalemate
- * - Castling (no through-check, no out-of-check)
- * - En passant
- * - Promotion -> Queen
- *
- * Not included (yet):
- * - 50-move rule
- * - threefold repetition
- * - SAN disambiguation (Nbd2 vs Nfd2)
- */
 public class ChessGame {
+    public enum ResultType { ONGOING, WHITE_WIN, BLACK_WIN, DRAW }
+
     private final ChessBoard board = new ChessBoard();
     private Color turn = Color.WHITE;
 
@@ -25,15 +14,23 @@ public class ChessGame {
     private String statusLine = "";
     private boolean gameOver = false;
 
+    private ResultType resultType = ResultType.ONGOING;
+    private String resultReason = "";
+
     // Castling rights
     private boolean whiteKingMoved, blackKingMoved;
     private boolean whiteARookMoved, whiteHRookMoved;
     private boolean blackARookMoved, blackHRookMoved;
 
     // En passant
-    // target square where capturing pawn would land, and the pawn to remove
-    private Pos enPassantTarget = null;
-    private Pos enPassantVictim = null;
+    private Pos enPassantTarget = null; // where capturer lands
+    private Pos enPassantVictim = null; // pawn to remove
+
+    // 50-move rule: halfmoves since pawn move or capture
+    private int halfmoveClock = 0;
+
+    // Threefold repetition
+    private final Map<String, Integer> repetition = new HashMap<>();
 
     public ChessGame() {
         reset();
@@ -43,13 +40,18 @@ public class ChessGame {
     public Color getTurn() { return turn; }
     public boolean isGameOver() { return gameOver; }
     public String getStatusLine() { return statusLine; }
+    public ResultType getResultType() { return resultType; }
+    public String getResultReason() { return resultReason; }
 
     public void reset() {
         board.clear();
         turn = Color.WHITE;
+
         plies.clear();
         statusLine = "";
         gameOver = false;
+        resultType = ResultType.ONGOING;
+        resultReason = "";
 
         whiteKingMoved = blackKingMoved = false;
         whiteARookMoved = whiteHRookMoved = false;
@@ -58,130 +60,46 @@ public class ChessGame {
         enPassantTarget = null;
         enPassantVictim = null;
 
+        halfmoveClock = 0;
+        repetition.clear();
+
+        // Pawns
         for (int c = 0; c < 8; c++) {
             board.set(new Pos(1, c), new Pawn(Color.BLACK));
             board.set(new Pos(6, c), new Pawn(Color.WHITE));
         }
 
-        board.set(new Pos(0, 0), new Rook(Color.BLACK));
-        board.set(new Pos(0, 7), new Rook(Color.BLACK));
-        board.set(new Pos(7, 0), new Rook(Color.WHITE));
-        board.set(new Pos(7, 7), new Rook(Color.WHITE));
+        // Rooks
+        board.set(new Pos(0,0), new Rook(Color.BLACK));
+        board.set(new Pos(0,7), new Rook(Color.BLACK));
+        board.set(new Pos(7,0), new Rook(Color.WHITE));
+        board.set(new Pos(7,7), new Rook(Color.WHITE));
 
-        board.set(new Pos(0, 1), new Knight(Color.BLACK));
-        board.set(new Pos(0, 6), new Knight(Color.BLACK));
-        board.set(new Pos(7, 1), new Knight(Color.WHITE));
-        board.set(new Pos(7, 6), new Knight(Color.WHITE));
+        // Knights
+        board.set(new Pos(0,1), new Knight(Color.BLACK));
+        board.set(new Pos(0,6), new Knight(Color.BLACK));
+        board.set(new Pos(7,1), new Knight(Color.WHITE));
+        board.set(new Pos(7,6), new Knight(Color.WHITE));
 
-        board.set(new Pos(0, 2), new Bishop(Color.BLACK));
-        board.set(new Pos(0, 5), new Bishop(Color.BLACK));
-        board.set(new Pos(7, 2), new Bishop(Color.WHITE));
-        board.set(new Pos(7, 5), new Bishop(Color.WHITE));
+        // Bishops
+        board.set(new Pos(0,2), new Bishop(Color.BLACK));
+        board.set(new Pos(0,5), new Bishop(Color.BLACK));
+        board.set(new Pos(7,2), new Bishop(Color.WHITE));
+        board.set(new Pos(7,5), new Bishop(Color.WHITE));
 
-        board.set(new Pos(0, 3), new Queen(Color.BLACK));
-        board.set(new Pos(7, 3), new Queen(Color.WHITE));
+        // Queens
+        board.set(new Pos(0,3), new Queen(Color.BLACK));
+        board.set(new Pos(7,3), new Queen(Color.WHITE));
 
-        board.set(new Pos(0, 4), new King(Color.BLACK));
-        board.set(new Pos(7, 4), new King(Color.WHITE));
+        // Kings
+        board.set(new Pos(0,4), new King(Color.BLACK));
+        board.set(new Pos(7,4), new King(Color.WHITE));
+
+        // initial position counts for repetition
+        bumpRepetitionKey();
     }
 
-    public Set<Pos> legalDestinations(Pos from) {
-        Set<Pos> out = new HashSet<>();
-        if (from == null || gameOver) return out;
-        Piece p = board.get(from);
-        if (p == null || p.getColor() != turn) return out;
-
-        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
-            Pos to = new Pos(r, c);
-            if (isLegalMove(new Move(from, to), turn)) out.add(to);
-        }
-        return out;
-    }
-
-    public boolean tryMove(Move m) {
-        if (m == null || gameOver) return false;
-        if (!isLegalMove(m, turn)) return false;
-
-        Piece moving = board.get(m.from());
-        Piece captured = board.get(m.to());
-
-        boolean isCastle = isCastlingMove(moving, m);
-        boolean isEnPassant = isEnPassantCapture(moving, m);
-
-        // Clear en passant unless we set it again on a double pawn push
-        Pos oldEPTarget = enPassantTarget;
-        Pos oldEPVictim = enPassantVictim;
-        enPassantTarget = null;
-        enPassantVictim = null;
-
-        // EXECUTE MOVE
-        if (isCastle) {
-            doCastle(moving.getColor(), m);
-        } else if (isEnPassant) {
-            // move pawn
-            board.move(m.from(), m.to());
-            // remove victim pawn
-            board.set(oldEPVictim, null);
-            captured = new Pawn(turn.opposite()); // for notation only
-        } else {
-            board.move(m.from(), m.to());
-        }
-
-        // Update castling rights after move/capture
-        updateCastlingRights(m.from(), m.to(), moving, captured);
-
-        // Set en passant if this move is a double pawn push
-        if (moving instanceof Pawn) {
-            int dr = m.to().row() - m.from().row();
-            if (Math.abs(dr) == 2) {
-                int midRow = (m.from().row() + m.to().row()) / 2;
-                enPassantTarget = new Pos(midRow, m.from().col());
-                enPassantVictim = m.to();
-            }
-        }
-
-        // promotion (auto queen)
-        if (moving instanceof Pawn) {
-            if (moving.getColor() == Color.WHITE && m.to().row() == 0) {
-                board.set(m.to(), new Queen(Color.WHITE));
-            } else if (moving.getColor() == Color.BLACK && m.to().row() == 7) {
-                board.set(m.to(), new Queen(Color.BLACK));
-            }
-        }
-
-        Color opponent = turn.opposite();
-        boolean oppInCheck = isInCheck(board, opponent);
-        boolean oppHasMoves = hasAnyLegalMove(opponent);
-
-        boolean checkmate = oppInCheck && !oppHasMoves;
-        boolean stalemate = !oppInCheck && !oppHasMoves;
-
-        String notation;
-        if (isCastle) {
-            notation = (m.to().col() == 6) ? "O-O" : "O-O-O";
-        } else {
-            notation = toSimpleNotation(moving, m, captured != null || isEnPassant);
-        }
-        if (checkmate) notation += "#";
-        else if (oppInCheck) notation += "+";
-        plies.add(notation);
-
-        turn = opponent;
-
-        if (checkmate) {
-            statusLine = "Checkmate";
-            gameOver = true;
-        } else if (stalemate) {
-            statusLine = "Stalemate";
-            gameOver = true;
-        } else if (oppInCheck) {
-            statusLine = "Check";
-        } else {
-            statusLine = "";
-        }
-
-        return true;
-    }
+    // ---------------- UI helpers ----------------
 
     public String getMoveListText() {
         StringBuilder sb = new StringBuilder();
@@ -194,7 +112,284 @@ public class ChessGame {
         return sb.toString();
     }
 
-    // -------------------- legality --------------------
+    public Set<Pos> legalDestinations(Pos from) {
+        Set<Pos> out = new HashSet<>();
+        if (from == null || gameOver) return out;
+        Piece p = board.get(from);
+        if (p == null || p.getColor() != turn) return out;
+
+        for (int r = 0; r < 8; r++)
+            for (int c = 0; c < 8; c++) {
+                Pos to = new Pos(r,c);
+                if (isLegalMove(new Move(from,to), turn)) out.add(to);
+            }
+        return out;
+    }
+
+    public void resign(Color side) {
+        if (gameOver) return;
+        gameOver = true;
+        if (side == Color.WHITE) {
+            resultType = ResultType.BLACK_WIN;
+            resultReason = "White resigned";
+        } else {
+            resultType = ResultType.WHITE_WIN;
+            resultReason = "Black resigned";
+        }
+        statusLine = resultReason;
+    }
+
+    // ---------------- main move ----------------
+
+    public boolean tryMove(Move m) {
+        if (m == null || gameOver) return false;
+
+        Piece moving = board.get(m.from());
+        if (moving == null || moving.getColor() != turn) return false;
+
+        if (!isLegalMove(m, turn)) return false;
+
+        Piece captured = board.get(m.to());
+
+        boolean isCastle = isCastlingMove(moving, m);
+        boolean isEP = isEnPassantCapture(moving, m);
+
+        // store EP info before clearing
+        Pos epVictimBefore = enPassantVictim;
+
+        // default: clear en passant unless re-set by double pawn push
+        enPassantTarget = null;
+        enPassantVictim = null;
+
+        // halfmove clock reset conditions
+        boolean pawnMove = (moving instanceof Pawn);
+        boolean captureMove = (captured != null) || isEP;
+
+        // Execute
+        if (isCastle) {
+            doCastle(turn, m);
+        } else if (isEP) {
+            board.move(m.from(), m.to());
+            if (epVictimBefore != null) board.set(epVictimBefore, null);
+        } else {
+            board.move(m.from(), m.to());
+        }
+
+        // Promotion (auto queen)
+        boolean promoted = false;
+        if (moving instanceof Pawn) {
+            if (moving.getColor() == Color.WHITE && m.to().row() == 0) {
+                board.set(m.to(), new Queen(Color.WHITE));
+                promoted = true;
+            } else if (moving.getColor() == Color.BLACK && m.to().row() == 7) {
+                board.set(m.to(), new Queen(Color.BLACK));
+                promoted = true;
+            }
+        }
+
+        // update castling rights after move/capture
+        updateCastlingRights(m.from(), m.to(), moving, captured);
+
+        // set en passant if double pawn push
+        if (moving instanceof Pawn) {
+            int dr = m.to().row() - m.from().row();
+            if (Math.abs(dr) == 2) {
+                int mid = (m.from().row() + m.to().row()) / 2;
+                enPassantTarget = new Pos(mid, m.from().col());
+                enPassantVictim = m.to();
+            }
+        }
+
+        // update 50-move rule
+        if (pawnMove || captureMove) halfmoveClock = 0;
+        else halfmoveClock++;
+
+        // build SAN BEFORE switching turn
+        String san = buildSAN(m, moving, captured, isCastle, isEP, promoted);
+
+        // switch turn
+        turn = turn.opposite();
+
+        // check / checkmate / stalemate
+        boolean inCheck = isInCheck(turn);
+        boolean hasMoves = hasAnyLegalMove(turn);
+
+        boolean checkmate = inCheck && !hasMoves;
+        boolean stalemate = !inCheck && !hasMoves;
+
+        if (checkmate) san += "#";
+        else if (inCheck) san += "+";
+
+        plies.add(san);
+
+        // threefold repetition (after turn switches)
+        bumpRepetitionKey();
+        if (repetition.get(positionKey()) >= 3) {
+            endDraw("Draw by threefold repetition");
+            return true;
+        }
+
+        // 50-move rule (100 halfmoves)
+        if (halfmoveClock >= 100) {
+            endDraw("Draw by 50-move rule");
+            return true;
+        }
+
+        if (checkmate) {
+            gameOver = true;
+            resultType = (turn == Color.WHITE) ? ResultType.BLACK_WIN : ResultType.WHITE_WIN;
+            resultReason = "Checkmate";
+            statusLine = "Checkmate";
+        } else if (stalemate) {
+            endDraw("Stalemate");
+        } else if (inCheck) {
+            statusLine = "Check";
+        } else {
+            statusLine = "";
+        }
+
+        return true;
+    }
+
+    private void endDraw(String reason) {
+        gameOver = true;
+        resultType = ResultType.DRAW;
+        resultReason = reason;
+        statusLine = reason;
+    }
+
+    // ---------------- SAN ----------------
+
+    private String buildSAN(Move m, Piece moving, Piece captured, boolean isCastle, boolean isEP, boolean promoted) {
+        if (isCastle) return (m.to().col() == 6) ? "O-O" : "O-O-O";
+
+        boolean capture = (captured != null) || isEP;
+
+        String to = toAlg(m.to());
+
+        // Pawn SAN
+        if (moving instanceof Pawn) {
+            String s;
+            if (capture) {
+                char fileFrom = (char)('a' + m.from().col());
+                s = "" + fileFrom + "x" + to;
+            } else {
+                s = to;
+            }
+            if (promoted) s += "=Q";
+            return s;
+        }
+
+        String pieceLetter = pieceLetter(moving);
+
+        // Disambiguation
+        String dis = disambiguation(m, moving);
+
+        return pieceLetter + dis + (capture ? "x" : "") + to;
+    }
+
+    private String disambiguation(Move m, Piece moving) {
+        // find other same-type pieces that could ALSO legally go to m.to()
+        List<Pos> candidates = new ArrayList<>();
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
+            Pos from = new Pos(r,c);
+            Piece p = board.get(from);
+            if (p == null) continue;
+            if (p == moving) continue;
+            if (p.getColor() != moving.getColor()) continue;
+            if (!p.getClass().equals(moving.getClass())) continue;
+
+            Move alt = new Move(from, m.to());
+            if (isLegalMove(alt, moving.getColor())) candidates.add(from);
+        }
+
+        if (candidates.isEmpty()) return "";
+
+        // include original from in comparison set
+        candidates.add(m.from());
+
+        boolean anyDifferentFile = false;
+        boolean anyDifferentRank = false;
+        for (Pos a : candidates) {
+            for (Pos b : candidates) {
+                if (a.col() != b.col()) anyDifferentFile = true;
+                if (a.row() != b.row()) anyDifferentRank = true;
+            }
+        }
+
+        // SAN rule: prefer file if it resolves, else rank, else both
+        // If there exists another candidate with same file, file alone isn't enough -> use rank.
+        boolean fileUnique = candidates.stream().filter(p -> p.col() == m.from().col()).count() == 1;
+        boolean rankUnique = candidates.stream().filter(p -> p.row() == m.from().row()).count() == 1;
+
+        if (fileUnique) return "" + (char)('a' + m.from().col());
+        if (rankUnique) return "" + (8 - m.from().row());
+        // worst case
+        return "" + (char)('a' + m.from().col()) + (8 - m.from().row());
+    }
+
+    private String pieceLetter(Piece p) {
+        if (p instanceof King) return "K";
+        if (p instanceof Queen) return "Q";
+        if (p instanceof Rook) return "R";
+        if (p instanceof Bishop) return "B";
+        if (p instanceof Knight) return "N";
+        return "";
+    }
+
+    private String toAlg(Pos p) {
+        char file = (char)('a' + p.col());
+        int rank = 8 - p.row();
+        return "" + file + rank;
+    }
+
+    // ---------------- repetition key ----------------
+
+    private void bumpRepetitionKey() {
+        String k = positionKey();
+        repetition.put(k, repetition.getOrDefault(k, 0) + 1);
+    }
+
+    private String positionKey() {
+        StringBuilder sb = new StringBuilder(100);
+
+        for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
+            Piece p = board.get(new Pos(r,c));
+            sb.append(pieceChar(p));
+        }
+
+        sb.append('|').append(turn == Color.WHITE ? 'w' : 'b');
+        sb.append('|').append(castlingRightsString());
+        sb.append('|');
+        if (enPassantTarget == null) sb.append('-');
+        else sb.append(toAlg(enPassantTarget));
+
+        return sb.toString();
+    }
+
+    private char pieceChar(Piece p) {
+        if (p == null) return '.';
+        char ch;
+        if (p instanceof King) ch = 'k';
+        else if (p instanceof Queen) ch = 'q';
+        else if (p instanceof Rook) ch = 'r';
+        else if (p instanceof Bishop) ch = 'b';
+        else if (p instanceof Knight) ch = 'n';
+        else ch = 'p';
+        return (p.getColor() == Color.WHITE) ? Character.toUpperCase(ch) : ch;
+    }
+
+    private String castlingRightsString() {
+        StringBuilder s = new StringBuilder();
+        if (!whiteKingMoved && !whiteHRookMoved) s.append('K');
+        if (!whiteKingMoved && !whiteARookMoved) s.append('Q');
+        if (!blackKingMoved && !blackHRookMoved) s.append('k');
+        if (!blackKingMoved && !blackARookMoved) s.append('q');
+        if (s.length() == 0) s.append('-');
+        return s.toString();
+    }
+
+    // ---------------- legality ----------------
 
     private boolean isLegalMove(Move m, Color mover) {
         if (m == null) return false;
@@ -207,37 +402,28 @@ public class ChessGame {
         Piece target = board.get(m.to());
         if (target != null && target.getColor() == mover) return false;
 
-        // Special moves
-        if (isCastlingMove(piece, m)) {
-            return isLegalCastle(mover, m);
-        }
-        if (isEnPassantCapture(piece, m)) {
-            return isLegalEnPassant(mover, m);
-        }
+        if (isCastlingMove(piece, m)) return isLegalCastle(mover, m);
+        if (isEnPassantCapture(piece, m)) return isLegalEnPassant(mover, m);
 
-        // Normal piece movement
         if (!piece.canMove(board, m.from(), m.to())) return false;
 
-        // Simulate and ensure not in check
         ChessBoard copy = board.copy();
         copy.move(m.from(), m.to());
 
         // promotion in sim
         if (piece instanceof Pawn) {
-            if (piece.getColor() == Color.WHITE && m.to().row() == 0) copy.set(m.to(), new Queen(Color.WHITE));
-            if (piece.getColor() == Color.BLACK && m.to().row() == 7) copy.set(m.to(), new Queen(Color.BLACK));
+            if (mover == Color.WHITE && m.to().row() == 0) copy.set(m.to(), new Queen(Color.WHITE));
+            if (mover == Color.BLACK && m.to().row() == 7) copy.set(m.to(), new Queen(Color.BLACK));
         }
 
         return !isInCheck(copy, mover);
     }
 
     private boolean isCastlingMove(Piece piece, Move m) {
-        if (!(piece instanceof King)) return false;
-        return m.from().row() == m.to().row() && Math.abs(m.to().col() - m.from().col()) == 2;
+        return (piece instanceof King) && m.from().row() == m.to().row() && Math.abs(m.to().col() - m.from().col()) == 2;
     }
 
     private boolean isLegalCastle(Color mover, Move m) {
-        // King must not have moved, rook must not have moved, squares empty, and king not in/through check
         int row = (mover == Color.WHITE) ? 7 : 0;
         if (!m.from().equals(new Pos(row, 4))) return false;
 
@@ -246,7 +432,6 @@ public class ChessGame {
 
         boolean kingSide = (m.to().col() == 6);
         boolean queenSide = (m.to().col() == 2);
-
         if (!kingSide && !queenSide) return false;
 
         Pos rookFrom = kingSide ? new Pos(row, 7) : new Pos(row, 0);
@@ -261,7 +446,6 @@ public class ChessGame {
             if (queenSide && blackARookMoved) return false;
         }
 
-        // Squares between must be empty
         if (kingSide) {
             if (board.get(new Pos(row, 5)) != null) return false;
             if (board.get(new Pos(row, 6)) != null) return false;
@@ -271,7 +455,6 @@ public class ChessGame {
             if (board.get(new Pos(row, 3)) != null) return false;
         }
 
-        // King cannot be in check, and cannot pass through attacked squares
         if (isInCheck(board, mover)) return false;
 
         Pos step1 = kingSide ? new Pos(row, 5) : new Pos(row, 3);
@@ -287,37 +470,29 @@ public class ChessGame {
         int row = (mover == Color.WHITE) ? 7 : 0;
         boolean kingSide = (m.to().col() == 6);
 
-        // move king
         board.move(new Pos(row, 4), m.to());
-
-        // move rook
-        if (kingSide) {
-            board.move(new Pos(row, 7), new Pos(row, 5));
-        } else {
-            board.move(new Pos(row, 0), new Pos(row, 3));
-        }
+        if (kingSide) board.move(new Pos(row, 7), new Pos(row, 5));
+        else board.move(new Pos(row, 0), new Pos(row, 3));
     }
 
     private boolean isEnPassantCapture(Piece piece, Move m) {
         if (!(piece instanceof Pawn)) return false;
-        // must move diagonally by 1 into empty square
+
         int dc = Math.abs(m.to().col() - m.from().col());
         int dr = m.to().row() - m.from().row();
         int dir = (piece.getColor() == Color.WHITE) ? -1 : 1;
 
         if (dc != 1 || dr != dir) return false;
-        if (board.get(m.to()) != null) return false; // en passant goes to empty square
+        if (board.get(m.to()) != null) return false;
         return enPassantTarget != null && m.to().equals(enPassantTarget);
     }
 
     private boolean isLegalEnPassant(Color mover, Move m) {
         if (enPassantTarget == null || enPassantVictim == null) return false;
 
-        // victim must be opponent pawn
         Piece victim = board.get(enPassantVictim);
         if (!(victim instanceof Pawn) || victim.getColor() != mover.opposite()) return false;
 
-        // simulate
         ChessBoard copy = board.copy();
         copy.move(m.from(), m.to());
         copy.set(enPassantVictim, null);
@@ -325,7 +500,6 @@ public class ChessGame {
     }
 
     private void updateCastlingRights(Pos from, Pos to, Piece moving, Piece captured) {
-        // moving king/rook
         if (moving instanceof King) {
             if (moving.getColor() == Color.WHITE) whiteKingMoved = true;
             else blackKingMoved = true;
@@ -339,8 +513,6 @@ public class ChessGame {
                 if (from.equals(new Pos(0, 7))) blackHRookMoved = true;
             }
         }
-
-        // rook captured on its starting square also kills that castling side
         if (captured instanceof Rook) {
             if (captured.getColor() == Color.WHITE) {
                 if (to.equals(new Pos(7, 0))) whiteARookMoved = true;
@@ -354,17 +526,20 @@ public class ChessGame {
 
     private boolean hasAnyLegalMove(Color side) {
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
-            Pos from = new Pos(r, c);
+            Pos from = new Pos(r,c);
             Piece p = board.get(from);
             if (p == null || p.getColor() != side) continue;
+
             for (int rr = 0; rr < 8; rr++) for (int cc = 0; cc < 8; cc++) {
-                if (isLegalMove(new Move(from, new Pos(rr, cc)), side)) return true;
+                if (isLegalMove(new Move(from, new Pos(rr,cc)), side)) return true;
             }
         }
         return false;
     }
 
-    public boolean isInCheck(Color side) { return isInCheck(board, side); }
+    public boolean isInCheck(Color side) {
+        return isInCheck(board, side);
+    }
 
     private boolean isInCheck(ChessBoard b, Color side) {
         Pos king = findKing(b, side);
@@ -374,18 +549,15 @@ public class ChessGame {
 
     private boolean isSquareAttacked(ChessBoard b, Pos square, Color attacker) {
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
-            Pos from = new Pos(r, c);
+            Pos from = new Pos(r,c);
             Piece p = b.get(from);
             if (p == null || p.getColor() != attacker) continue;
 
-            // Pawns attack diagonally regardless of occupancy
             if (p instanceof Pawn) {
                 int dir = (attacker == Color.WHITE) ? -1 : 1;
                 if (square.row() == from.row() + dir && Math.abs(square.col() - from.col()) == 1) return true;
                 continue;
             }
-
-            // Others can use canMove (works for empty squares too)
             if (p.canMove(b, from, square)) return true;
         }
         return false;
@@ -393,40 +565,10 @@ public class ChessGame {
 
     private Pos findKing(ChessBoard b, Color side) {
         for (int r = 0; r < 8; r++) for (int c = 0; c < 8; c++) {
-            Pos p = new Pos(r, c);
+            Pos p = new Pos(r,c);
             Piece piece = b.get(p);
             if (piece instanceof King && piece.getColor() == side) return p;
         }
         return null;
-    }
-
-    // -------------------- notation helpers --------------------
-
-    private String toSimpleNotation(Piece moving, Move m, boolean capture) {
-        String piece = pieceLetter(moving);
-        String to = toAlg(m.to());
-        if (moving instanceof Pawn) {
-            if (capture) {
-                char fileFrom = (char) ('a' + m.from().col());
-                return ("" + fileFrom) + "x" + to;
-            }
-            return to;
-        }
-        return piece + (capture ? "x" : "") + to;
-    }
-
-    private String pieceLetter(Piece p) {
-        if (p instanceof King) return "k";
-        if (p instanceof Queen) return "q";
-        if (p instanceof Rook) return "r";
-        if (p instanceof Bishop) return "b";
-        if (p instanceof Knight) return "n";
-        return "";
-    }
-
-    private String toAlg(Pos p) {
-        char file = (char) ('a' + p.col());
-        int rank = 8 - p.row();
-        return "" + file + rank;
     }
 }

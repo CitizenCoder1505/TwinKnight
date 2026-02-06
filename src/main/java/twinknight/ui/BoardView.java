@@ -36,6 +36,11 @@ public class BoardView extends BorderPane {
     // board sizing
     private static final int TILE = 74;
 
+    private boolean resultShown = false;
+
+    // ✅ (1) endgame overlay field
+    private StackPane endgameOverlay;
+
     public BoardView(ChessGame game) {
         this.game = game;
 
@@ -89,6 +94,10 @@ public class BoardView extends BorderPane {
 
         setRight(buildRightPanel());
 
+        // ✅ (2) create full-screen overlay once
+        endgameOverlay = buildEndgameOverlay();
+        getChildren().add(endgameOverlay);
+
         refreshClocks();
         refresh();
     }
@@ -98,7 +107,7 @@ public class BoardView extends BorderPane {
         lbl.setStyle("-fx-font-size: 16px; -fx-font-weight: 900;");
         lbl.setPadding(new Insets(8, 14, 8, 14));
         lbl.setBackground(new Background(new BackgroundFill(
-                javafx.scene.paint.Color.rgb(18,18,22,0.85),
+                javafx.scene.paint.Color.rgb(18, 18, 22, 0.85),
                 new CornerRadii(16),
                 Insets.EMPTY
         )));
@@ -146,10 +155,23 @@ public class BoardView extends BorderPane {
             if (clockTimer != null) clockTimer.stop();
             refreshClocks();
 
+            // ✅ (5) hide overlay when restarting
+            endgameOverlay.setVisible(false);
+            endgameOverlay.setManaged(false);
+            resultShown = false;
+
             refresh();
         });
 
-        VBox box = new VBox(12, turnLabel, gameLabel, new Separator(), movesTitle, movesArea, newGame);
+        Button resign = classyButton("RESIGN");
+        resign.setOnAction(e -> {
+            game.resign(game.getTurn());
+            stopClockIfRunning();
+            refresh();
+            showResultPopupIfNeeded();
+        });
+
+        VBox box = new VBox(12, turnLabel, gameLabel, new Separator(), movesTitle, movesArea, newGame, resign);
         box.setPadding(new Insets(14));
         box.setPrefWidth(280);
 
@@ -181,6 +203,12 @@ public class BoardView extends BorderPane {
             selected = null;
             legalTargets = java.util.Collections.emptySet();
             startClock();
+
+            // ✅ (5) hide overlay when restarting
+            endgameOverlay.setVisible(false);
+            endgameOverlay.setManaged(false);
+            resultShown = false;
+
             refresh();
 
             VBox panel = (VBox) playLocal.getParent();
@@ -274,11 +302,13 @@ public class BoardView extends BorderPane {
 
         dialog.showAndWait();
     }
+
     private boolean clocksRunning = false;
 
     private void startClock() {
-        if(clocksRunning)return;
-        clocksRunning=true;
+        if (clocksRunning) return;
+        clocksRunning = true;
+
         if (clockTimer != null) clockTimer.stop();
 
         clockTimer = new Timeline(new KeyFrame(Duration.seconds(1), e -> {
@@ -292,14 +322,6 @@ public class BoardView extends BorderPane {
             }
 
             refreshClocks();
-
-            // timeout = lose
-            if (whiteSeconds == 0) {
-                // simplest: end game via status line
-                // (if you want: add a real gameOver setter)
-            }
-            if (blackSeconds == 0) {
-            }
         }));
         clockTimer.setCycleCount(Timeline.INDEFINITE);
         clockTimer.play();
@@ -335,8 +357,8 @@ public class BoardView extends BorderPane {
 
                 boolean light = (r + c) % 2 == 0;
                 String tileStyle = light
-                        ? "linear-gradient(to bottom, rgba(90,92,98,1), rgba(68,70,76,1))"     // lighter gray
-                        : "linear-gradient(to bottom, rgba(16,17,20,1), rgba(8,9,11,1))";      // soft black
+                        ? "linear-gradient(to bottom, rgba(90,92,98,1), rgba(68,70,76,1))"
+                        : "linear-gradient(to bottom, rgba(16,17,20,1), rgba(8,9,11,1))";
 
                 String style = "-fx-background-color: " + tileStyle + ";";
 
@@ -360,44 +382,23 @@ public class BoardView extends BorderPane {
                     pieceLabel.setText("");
                     pieceLabel.setEffect(null);
                 } else if (piece.getColor() == twinknight.core.Color.WHITE) {
-                    // WHITE: bright + dark shadow
                     pieceLabel.setTextFill(Color.rgb(248, 248, 252, 0.98));
                     pieceLabel.setEffect(new javafx.scene.effect.DropShadow(
                             10, Color.rgb(0, 0, 0, 0.75)
                     ));
                 } else {
-                    // BLACK: solid obsidian + crisp highlight (no fog)
-                    pieceLabel.setTextFill(Color.rgb(12, 12, 14, 1.0));   // true black-ish
-
-                    // depth shadow (tight)
-                    DropShadow depth = new DropShadow(
-                            5, Color.rgb(0, 0, 0, 0.85)
-                    );
-                    depth.setSpread(0.18);
-
-                    // glossy highlight (tiny, sharp)
-                    DropShadow highlight = new DropShadow(
-                            2, Color.rgb(255, 255, 255, 0.35)
-                    );
-                    highlight.setOffsetX(-0.7);
-                    highlight.setOffsetY(-0.7);
-                    highlight.setSpread(0.12);
-
-                    // stack: highlight on top of depth
-                    highlight.setInput(depth);
-                    pieceLabel.setEffect(highlight);
+                    pieceLabel.setTextFill(Color.rgb(255, 215, 55, 1.0));
+                    pieceLabel.setEffect(null);
                 }
 
-
-
-
                 cell.getChildren().add(pieceLabel);
-
                 cell.setOnMouseClicked(e -> onCellClick(p));
-
                 grid.add(cell, c, r);
             }
         }
+
+        // keep as-is: popup trigger location is outside loop already (if you had it)
+        showResultPopupIfNeeded();
     }
 
     private void onCellClick(Pos p) {
@@ -421,10 +422,7 @@ public class BoardView extends BorderPane {
         }
 
         if (legalTargets != null && legalTargets.contains(p)) {
-            boolean moved = game.tryMove(new Move(selected, p));
-            if (moved) {
-                // after a successful move, clear selection
-            }
+            game.tryMove(new Move(selected, p));
         }
 
         selected = null;
@@ -445,5 +443,80 @@ public class BoardView extends BorderPane {
         if (piece instanceof Pawn)   return w ? "♙" : "♟";
 
         return "?";
+    }
+
+    private void stopClockIfRunning() {
+        if (clockTimer != null) clockTimer.stop();
+        clocksRunning = false;
+    }
+
+    // ✅ (3) build endgame overlay
+    private StackPane buildEndgameOverlay() {
+        StackPane overlay = new StackPane();
+        overlay.setVisible(false);
+        overlay.setManaged(false);
+
+        overlay.setStyle(
+                "-fx-background-color: rgba(8,8,12,0.96);"
+        );
+
+        Label title = new Label();
+        title.setStyle("-fx-font-size: 42px; -fx-font-weight: bold;");
+        title.setTextFill(javafx.scene.paint.Color.GOLD);
+
+        Label reason = new Label();
+        reason.setStyle("-fx-font-size: 18px; -fx-font-weight: 700;");
+        reason.setTextFill(javafx.scene.paint.Color.rgb(235,235,235,0.95));
+
+        Button ok = classyButton("NEW GAME");
+        ok.setOnAction(e -> {
+            overlay.setVisible(false);
+            overlay.setManaged(false);
+            // keep your existing new game behavior (this just hides overlay)
+            // If you have a reset method, call it here.
+            game.reset();
+            selected = null;
+            legalTargets = java.util.Collections.emptySet();
+            whiteSeconds = 10 * 60;
+            blackSeconds = 10 * 60;
+            stopClockIfRunning();
+            refreshClocks();
+            resultShown = false;
+            refresh();
+        });
+
+        VBox box = new VBox(20, title, reason, ok);
+        box.setAlignment(javafx.geometry.Pos.CENTER);
+
+        overlay.getChildren().add(box);
+
+        // store nodes for later update
+        overlay.setUserData(new Label[]{title, reason});
+
+        return overlay;
+    }
+
+    // ✅ (4) replace popup logic
+    private void showResultPopupIfNeeded() {
+        if (!game.isGameOver() || resultShown) return;
+
+        resultShown = true;
+        stopClockIfRunning();
+
+        Label[] labels = (Label[]) endgameOverlay.getUserData();
+        Label title = labels[0];
+        Label reason = labels[1];
+
+        switch (game.getResultType()) {
+            case WHITE_WIN -> title.setText("WHITE WINS");
+            case BLACK_WIN -> title.setText("BLACK WINS");
+            case DRAW      -> title.setText("DRAW");
+            default        -> title.setText("GAME OVER");
+        }
+
+        reason.setText(game.getResultReason());
+
+        endgameOverlay.setVisible(true);
+        endgameOverlay.setManaged(true);
     }
 }

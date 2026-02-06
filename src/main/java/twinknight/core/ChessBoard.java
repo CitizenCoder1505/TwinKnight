@@ -7,7 +7,6 @@ public class ChessBoard {
 
     public ChessBoard() {}
 
-    /** Shallow-copy constructor (pieces are immutable in this project). */
     public ChessBoard(ChessBoard other) {
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
