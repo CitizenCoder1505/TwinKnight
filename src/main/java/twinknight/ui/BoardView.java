@@ -2,6 +2,7 @@ package twinknight.ui;
 
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
+import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.control.*;
 import javafx.scene.effect.DropShadow;
@@ -13,6 +14,7 @@ import twinknight.core.ChessGame;
 import twinknight.core.Move;
 import twinknight.core.Pos;
 import twinknight.core.TimeControl;
+import twinknight.net.MultiplayerSession;
 import twinknight.pieces.*;
 
 import java.util.ArrayList;
@@ -20,6 +22,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+
 
 public class BoardView extends BorderPane {
 
@@ -63,6 +66,18 @@ public class BoardView extends BorderPane {
     private String modeName = "OVER THE BOARD";
     private boolean gameStarted = false;
 
+    private MultiplayerSession multiplayer;
+    private boolean multiplayerMode = false;
+    private twinknight.core.Color localSide = twinknight.core.Color.WHITE;
+    private boolean undoRequestPending = false;
+
+    private StackPane themedPopupOverlay;
+    private Label themedPopupTitle;
+    private Label themedPopupMessage;
+    private Button themedPopupOkBtn;
+    private Button themedPopupCancelBtn;
+    private Runnable themedPopupOkAction;
+    private Runnable themedPopupCancelAction;
     public BoardView(ChessGame game, Runnable onExitToOpeningMenu) {
         this.game = game;
         this.onExitToOpeningMenu = onExitToOpeningMenu;
@@ -105,14 +120,92 @@ public class BoardView extends BorderPane {
 
         startOverlay = buildStartOverlay();
         endgameOverlay = buildEndgameOverlay();
+        themedPopupOverlay = buildThemedPopupOverlay();
 
         centerHolder.getChildren().add(startOverlay);
         centerHolder.getChildren().add(endgameOverlay);
+        centerHolder.getChildren().add(themedPopupOverlay);
 
         refreshClocks();
         refresh();
     }
+    private StackPane buildThemedPopupOverlay() {
+        StackPane overlay = new StackPane();
+        overlay.setVisible(false);
+        overlay.setManaged(false);
+        overlay.setStyle("-fx-background-color: rgba(8,8,12,0.72);");
 
+        themedPopupTitle = new Label("TITLE");
+        themedPopupTitle.setTextFill(javafx.scene.paint.Color.GOLD);
+        themedPopupTitle.setStyle("-fx-font-size: 24px; -fx-font-weight: 900;");
+
+        themedPopupMessage = new Label("MESSAGE");
+        themedPopupMessage.setWrapText(true);
+        themedPopupMessage.setMaxWidth(340);
+        themedPopupMessage.setTextFill(javafx.scene.paint.Color.rgb(235,235,235,0.95));
+        themedPopupMessage.setStyle("-fx-font-size: 14px; -fx-font-weight: 700;");
+
+        themedPopupOkBtn = classyButton("OK");
+        themedPopupCancelBtn = classyButton("CANCEL");
+
+        themedPopupOkBtn.setPrefWidth(140);
+        themedPopupCancelBtn.setPrefWidth(140);
+
+        themedPopupOkBtn.setOnAction(e -> {
+            hideThemedPopup();
+            if (themedPopupOkAction != null) themedPopupOkAction.run();
+        });
+
+        themedPopupCancelBtn.setOnAction(e -> {
+            hideThemedPopup();
+            if (themedPopupCancelAction != null) themedPopupCancelAction.run();
+        });
+
+        HBox buttonRow = new HBox(14, themedPopupOkBtn, themedPopupCancelBtn);
+        buttonRow.setAlignment(javafx.geometry.Pos.CENTER);
+
+        VBox panel = new VBox(18, themedPopupTitle, themedPopupMessage, buttonRow);
+        panel.setAlignment(javafx.geometry.Pos.CENTER);
+        panel.setPadding(new Insets(28));
+        panel.setMaxWidth(430);
+        panel.setStyle(
+                "-fx-background-color: linear-gradient(to bottom, rgba(22,24,29,0.97), rgba(10,12,16,0.97));" +
+                        "-fx-background-radius: 26px;" +
+                        "-fx-border-radius: 26px;" +
+                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                        "-fx-border-width: 1.2px;"
+        );
+        panel.setEffect(new DropShadow(30, Color.rgb(0, 0, 0, 0.65)));
+
+        overlay.getChildren().add(panel);
+        return overlay;
+    }
+
+    private void showThemedPopup(String title, String message, boolean showCancel,
+                                 String okText, String cancelText,
+                                 Runnable okAction, Runnable cancelAction) {
+        themedPopupTitle.setText(title);
+        themedPopupMessage.setText(message);
+
+        themedPopupOkBtn.setText(okText == null ? "OK" : okText);
+        themedPopupCancelBtn.setText(cancelText == null ? "CANCEL" : cancelText);
+
+        themedPopupCancelBtn.setVisible(showCancel);
+        themedPopupCancelBtn.setManaged(showCancel);
+
+        themedPopupOkAction = okAction;
+        themedPopupCancelAction = cancelAction;
+
+        themedPopupOverlay.setVisible(true);
+        themedPopupOverlay.setManaged(true);
+    }
+
+    private void hideThemedPopup() {
+        themedPopupOverlay.setVisible(false);
+        themedPopupOverlay.setManaged(false);
+        themedPopupOkAction = null;
+        themedPopupCancelAction = null;
+    }
     private void styleClockLabel(Label lbl) {
         lbl.setTextFill(Color.rgb(235, 235, 235, 0.92));
         lbl.setStyle("-fx-font-size: 16px; -fx-font-weight: 900;");
@@ -154,10 +247,17 @@ public class BoardView extends BorderPane {
         undoBtn = classyButton("UNDO");
         undoBtn.setOnAction(e -> {
             if (!gameStarted || game.isGameOver()) return;
-            if (game.undo()) {
-                selected = null;
-                legalTargets = Collections.emptySet();
-                refresh();
+
+            if (multiplayerMode) {
+                if (undoRequestPending) return;
+                undoRequestPending = true;
+                if (multiplayer != null) multiplayer.sendUndoRequest();
+            } else {
+                if (game.undo()) {
+                    selected = null;
+                    legalTargets = Collections.emptySet();
+                    refresh();
+                }
             }
         });
 
@@ -166,6 +266,7 @@ public class BoardView extends BorderPane {
             if (!gameStarted || game.isGameOver()) return;
             if (!game.hasDrawOffer()) {
                 game.offerDraw(game.getTurn());
+                if (multiplayerMode && multiplayer != null) multiplayer.sendDrawOffer();
                 refresh();
             }
         });
@@ -186,6 +287,7 @@ public class BoardView extends BorderPane {
         acceptDrawBtn.setOnAction(e -> {
             if (game.hasDrawOffer()) {
                 game.acceptDraw(game.getTurn());
+                if (multiplayerMode && multiplayer != null) multiplayer.sendDrawAccept();
                 stopClockIfRunning();
                 refresh();
                 showResultPopupIfNeeded();
@@ -198,6 +300,7 @@ public class BoardView extends BorderPane {
         declineDrawBtn.setOnAction(e -> {
             if (game.hasDrawOffer()) {
                 game.declineDraw(game.getTurn());
+                if (multiplayerMode && multiplayer != null) multiplayer.sendDrawDecline();
                 refresh();
             }
         });
@@ -205,12 +308,38 @@ public class BoardView extends BorderPane {
         declineDrawBtn.setManaged(false);
 
         newGameBtn = classyButton("NEW GAME");
-        newGameBtn.setOnAction(e -> resetBoardState());
+        newGameBtn.setOnAction(e -> {
+            if (multiplayerMode) {
+                if (multiplayer != null && multiplayer.isHost()) {
+                    game.reset();
+                    applySelectedTimeControl();
+                    selected = null;
+                    legalTargets = Collections.emptySet();
+                    resultShown = false;
+                    gameStarted = true;
+                    startClock();
+                    multiplayer.sendNewGame(selectedTimeControl);
+                    refresh();
+                } else {
+                    showThemedPopup(
+                            "NOTICE",
+                            "Only the host can start a new network game.",
+                            false,
+                            "OK",
+                            null,
+                            null,
+                            null
+                    );                }
+            } else {
+                resetBoardState();
+            }
+        });
 
         resignBtn = classyButton("RESIGN");
         resignBtn.setOnAction(e -> {
             if (!gameStarted) return;
             game.resign(game.getTurn());
+            if (multiplayerMode && multiplayer != null) multiplayer.sendResign();
             stopClockIfRunning();
             refresh();
             showResultPopupIfNeeded();
@@ -218,15 +347,19 @@ public class BoardView extends BorderPane {
 
         exitBtn = classyButton("EXIT");
         exitBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.CONFIRMATION);
-            a.setTitle("Exit");
-            a.setHeaderText("Exit to opening screen?");
-            a.setContentText("Current setup will be cleared.");
-            Optional<ButtonType> res = a.showAndWait();
-            if (res.isPresent() && res.get() == ButtonType.OK) {
-                stopClockIfRunning();
-                onExitToOpeningMenu.run();
-            }
+            showThemedPopup(
+                    "EXIT",
+                    "Exit to opening screen?\nCurrent setup will be cleared.",
+                    true,
+                    "EXIT",
+                    "STAY",
+                    () -> {
+                        stopClockIfRunning();
+                        cleanupMultiplayer();
+                        onExitToOpeningMenu.run();
+                    },
+                    null
+            );
         });
 
         undoBtn.setPrefWidth(210);
@@ -303,33 +436,40 @@ public class BoardView extends BorderPane {
         Button backBtn = classyButton("BACK");
 
         overTheBoardBtn.setOnAction(e -> {
+            cleanupMultiplayer();
             modeName = "OVER THE BOARD";
             startGameFromOverlay();
         });
 
-        multiplayerBtn.setOnAction(e -> {
-            modeName = "MULTIPLAYER";
-            startGameFromOverlay();
-        });
+        multiplayerBtn.setOnAction(e -> openMultiplayerDialog());
 
         helpBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.INFORMATION);
-            a.setTitle("Help");
-            a.setHeaderText("How to start");
-            a.setContentText("Choose a time control on the right, then click Over the Board or Multiplayer.");
-            a.showAndWait();
+            showThemedPopup(
+                    "HELP",
+                    "Choose a time control on the right, then click Over the Board or Multiplayer.",
+                    false,
+                    "OK",
+                    null,
+                    null,
+                    null
+            );
         });
 
         settingsBtn.setOnAction(e -> {
-            Alert a = new Alert(Alert.AlertType.INFORMATION);
-            a.setTitle("Settings");
-            a.setHeaderText("Settings");
-            a.setContentText("Settings can be added later.");
-            a.showAndWait();
+            showThemedPopup(
+                    "SETTINGS",
+                    "Settings can be added later.",
+                    false,
+                    "OK",
+                    null,
+                    null,
+                    null
+            );
         });
 
         backBtn.setOnAction(e -> {
             stopClockIfRunning();
+            cleanupMultiplayer();
             onExitToOpeningMenu.run();
         });
 
@@ -422,7 +562,13 @@ public class BoardView extends BorderPane {
     private void syncControls() {
         boolean playable = gameStarted && !startOverlay.isVisible();
 
-        if (undoBtn != null) undoBtn.setDisable(!playable || !game.canUndo());
+        if (undoBtn != null) {
+            if (multiplayerMode) {
+                undoBtn.setDisable(!playable || game.isGameOver() || undoRequestPending);
+            } else {
+                undoBtn.setDisable(!playable || !game.canUndo());
+            }
+        }
 
         boolean hasOffer = playable && game.hasDrawOffer();
         boolean opponentOffered = hasOffer && game.getDrawOfferFrom() != game.getTurn();
@@ -528,6 +674,7 @@ public class BoardView extends BorderPane {
                     whiteSeconds = 0;
                     refreshClocks();
                     game.loseOnTime(twinknight.core.Color.WHITE);
+                    if (multiplayerMode && multiplayer != null) multiplayer.sendLoseOnTime(twinknight.core.Color.WHITE);
                     stopClockIfRunning();
                     refresh();
                     showResultPopupIfNeeded();
@@ -539,6 +686,7 @@ public class BoardView extends BorderPane {
                     blackSeconds = 0;
                     refreshClocks();
                     game.loseOnTime(twinknight.core.Color.BLACK);
+                    if (multiplayerMode && multiplayer != null) multiplayer.sendLoseOnTime(twinknight.core.Color.BLACK);
                     stopClockIfRunning();
                     refresh();
                     showResultPopupIfNeeded();
@@ -568,7 +716,11 @@ public class BoardView extends BorderPane {
             turnLabel.setText("Mode: " + modeName + " • " + selectedTimeControl.label());
             gameLabel.setText("Choose mode and time control");
         } else {
-            turnLabel.setText("Turn: " + game.getTurn() + " • " + modeName + " • " + selectedTimeControl.label());
+            if (multiplayerMode) {
+                turnLabel.setText("Turn: " + game.getTurn() + " • " + modeName + " • You: " + localSide + " • " + selectedTimeControl.label());
+            } else {
+                turnLabel.setText("Turn: " + game.getTurn() + " • " + modeName + " • " + selectedTimeControl.label());
+            }
             gameLabel.setText(game.getStatusLine());
         }
 
@@ -630,8 +782,301 @@ public class BoardView extends BorderPane {
         showResultPopupIfNeeded();
     }
 
+    private boolean isMyTurn() {
+        return !multiplayerMode || game.getTurn() == localSide;
+    }
+
+    private void cleanupMultiplayer() {
+        if (multiplayer != null) {
+            multiplayer.close();
+            multiplayer = null;
+        }
+        multiplayerMode = false;
+        localSide = twinknight.core.Color.WHITE;
+        undoRequestPending = false;
+    }
+
+    private void startMultiplayerGameAfterConnect(twinknight.core.Color assignedColor, TimeControl tc) {
+        multiplayerMode = true;
+        localSide = assignedColor;
+        selectedTimeControl = tc;
+
+        modeName = "MULTIPLAYER (" + assignedColor + ")";
+        gameStarted = true;
+        resultShown = false;
+        selected = null;
+        legalTargets = Collections.emptySet();
+
+        game.reset();
+        applySelectedTimeControl();
+
+        startOverlay.setVisible(false);
+        startOverlay.setManaged(false);
+
+        startClock();
+        refresh();
+    }
+
+    private MultiplayerSession.Listener createNetListener() {
+        return new MultiplayerSession.Listener() {
+            @Override
+            public void onInfo(String text) {
+                Platform.runLater(() -> gameLabel.setText(text));
+            }
+
+            @Override
+            public void onConnected(twinknight.core.Color assignedColor, TimeControl tc, String peerAddress) {
+                Platform.runLater(() -> {
+                    startMultiplayerGameAfterConnect(assignedColor, tc);
+
+                    showThemedPopup(
+                            "CONNECTED",
+                            "Opponent: " + peerAddress + "\nYou are playing: " + assignedColor,
+                            false,
+                            "OK",
+                            null,
+                            null,
+                            null
+                    );
+                });
+            }
+
+            @Override
+            public void onRemoteMove(Move move, int remoteWhite, int remoteBlack) {
+                Platform.runLater(() -> {
+                    boolean moved = game.tryMove(move);
+                    if (moved) {
+                        whiteSeconds = remoteWhite;
+                        blackSeconds = remoteBlack;
+                        selected = null;
+                        legalTargets = Collections.emptySet();
+                        refresh();
+                    }
+                });
+            }
+
+            @Override
+            public void onRemoteDrawOffer() {
+                Platform.runLater(() -> {
+                    game.offerDraw(game.getTurn());
+                    refresh();
+                });
+            }
+
+            @Override
+            public void onRemoteDrawAccept() {
+                Platform.runLater(() -> {
+                    game.acceptDraw(localSide);
+                    stopClockIfRunning();
+                    refresh();
+                    showResultPopupIfNeeded();
+                });
+            }
+
+            @Override
+            public void onRemoteDrawDecline() {
+                Platform.runLater(() -> {
+                    game.declineDraw(localSide);
+                    refresh();
+                });
+            }
+
+            @Override
+            public void onRemoteResign() {
+                Platform.runLater(() -> {
+                    game.resign(game.getTurn());
+                    stopClockIfRunning();
+                    refresh();
+                    showResultPopupIfNeeded();
+                });
+            }
+
+            @Override
+            public void onRemoteLoseOnTime(twinknight.core.Color loser) {
+                Platform.runLater(() -> {
+                    game.loseOnTime(loser);
+                    stopClockIfRunning();
+                    refresh();
+                    showResultPopupIfNeeded();
+                });
+            }
+
+            @Override
+            public void onRemoteUndoRequest() {
+                Platform.runLater(() -> {
+                    showThemedPopup(
+                            "UNDO REQUEST",
+                            "Opponent requested undo of the last move.\nAccept it?",
+                            true,
+                            "ACCEPT",
+                            "DECLINE",
+                            () -> {
+                                game.undo();
+                                if (multiplayer != null) multiplayer.sendUndoAccept();
+                                refresh();
+                            },
+                            () -> {
+                                if (multiplayer != null) multiplayer.sendUndoDecline();
+                            }
+                    );
+                });
+            }
+
+            @Override
+            public void onRemoteUndoAccept() {
+                Platform.runLater(() -> {
+                    undoRequestPending = false;
+                    game.undo();
+                    refresh();
+                });
+            }
+
+            @Override
+            public void onRemoteUndoDecline() {
+                Platform.runLater(() -> {
+                    undoRequestPending = false;
+                    showThemedPopup(
+                            "NOTICE",
+                            "Opponent declined your undo request.",
+                            false,
+                            "OK",
+                            null,
+                            null,
+                            null
+                    );
+                });
+            }
+
+            @Override
+            public void onRemoteNewGame(TimeControl tc) {
+                Platform.runLater(() -> {
+                    selectedTimeControl = tc;
+                    game.reset();
+                    applySelectedTimeControl();
+                    selected = null;
+                    legalTargets = Collections.emptySet();
+                    resultShown = false;
+                    gameStarted = true;
+                    startClock();
+                    refresh();
+                });
+            }
+
+            @Override
+            public void onDisconnected(String reason) {
+                Platform.runLater(() -> {
+                    stopClockIfRunning();
+                    cleanupMultiplayer();
+
+                    showThemedPopup(
+                            "DISCONNECTED",
+                            "Network match ended.\n" + reason,
+                            false,
+                            "OK",
+                            null,
+                            null,
+                            null
+                    );
+                });
+            }
+
+            @Override
+            public void onError(String message, Exception ex) {
+                Platform.runLater(() -> {
+                    showThemedPopup(
+                            "NETWORK ERROR",
+                            ex == null ? message : message + "\n" + ex.getMessage(),
+                            false,
+                            "OK",
+                            null,
+                            null,
+                            null
+                    );
+                });
+            }
+        };
+    }
+
+    private void openMultiplayerDialog() {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Multiplayer");
+
+        ButtonType connectType = new ButtonType("Connect", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().addAll(connectType, ButtonType.CANCEL);
+
+        RadioButton hostBtn = new RadioButton("Host game");
+        RadioButton joinBtn = new RadioButton("Join game");
+        ToggleGroup tg = new ToggleGroup();
+        hostBtn.setToggleGroup(tg);
+        joinBtn.setToggleGroup(tg);
+        hostBtn.setSelected(true);
+
+        TextField ipField = new TextField("127.0.0.1");
+        TextField portField = new TextField("55555");
+
+        ipField.setDisable(true);
+        hostBtn.setOnAction(e -> ipField.setDisable(true));
+        joinBtn.setOnAction(e -> ipField.setDisable(false));
+
+        VBox box = new VBox(
+                10,
+                new Label("Choose mode:"),
+                hostBtn,
+                joinBtn,
+                new Label("Host IP (only for join):"),
+                ipField,
+                new Label("Port:"),
+                portField
+        );
+        box.setPadding(new Insets(12));
+
+        dialog.getDialogPane().setContent(box);
+
+        Optional<ButtonType> result = dialog.showAndWait();
+        if (result.isEmpty() || result.get() != connectType) return;
+
+        try {
+            int port = Integer.parseInt(portField.getText().trim());
+
+            cleanupMultiplayer();
+
+            if (hostBtn.isSelected()) {
+                multiplayer = MultiplayerSession.host(port, selectedTimeControl, createNetListener());
+
+                showThemedPopup(
+                        "HOSTING",
+                        "Game hosted.\nShare your LAN IP and port " + port + " with the other player.",
+                        false,
+                        "OK",
+                        null,
+                        null,
+                        null
+                );
+
+                modeName = "MULTIPLAYER (HOSTING)";
+                refresh();
+            } else {
+                String ip = ipField.getText().trim();
+                multiplayer = MultiplayerSession.join(ip, port, createNetListener());
+                modeName = "MULTIPLAYER (CONNECTING)";
+                refresh();
+            }
+        } catch (Exception ex) {
+            showThemedPopup(
+                    "MULTIPLAYER ERROR",
+                    "Could not start multiplayer.\n" + ex.getMessage(),
+                    false,
+                    "OK",
+                    null,
+                    null,
+                    null
+            );
+        }
+    }
+
     private void onCellClick(Pos p) {
         if (!gameStarted || startOverlay.isVisible() || game.isGameOver()) return;
+        if (!isMyTurn()) return;
 
         ChessBoard board = game.getChessBoard();
         Piece clicked = board.get(p);
@@ -654,12 +1099,17 @@ public class BoardView extends BorderPane {
 
         if (legalTargets != null && legalTargets.contains(p)) {
             twinknight.core.Color mover = game.getTurn();
-            boolean moved = game.tryMove(new Move(selected, p));
+            Move move = new Move(selected, p);
+            boolean moved = game.tryMove(move);
             if (moved) {
                 if (mover == twinknight.core.Color.WHITE) {
                     whiteSeconds += selectedTimeControl.incrementSeconds();
                 } else {
                     blackSeconds += selectedTimeControl.incrementSeconds();
+                }
+
+                if (multiplayerMode && multiplayer != null) {
+                    multiplayer.sendMove(move, whiteSeconds, blackSeconds);
                 }
             }
         }
@@ -743,6 +1193,8 @@ public class BoardView extends BorderPane {
     }
 
     private void resetBoardState() {
+        cleanupMultiplayer();
+
         game.reset();
         selected = null;
         legalTargets = Collections.emptySet();
