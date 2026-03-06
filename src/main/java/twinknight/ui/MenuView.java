@@ -7,6 +7,7 @@ import javafx.scene.image.Image;
 import javafx.scene.layout.*;
 import javafx.geometry.*;
 import javafx.scene.paint.*;
+
 public class MenuView extends StackPane {
 
     public MenuView(Runnable onPlay) {
@@ -41,7 +42,6 @@ public class MenuView extends StackPane {
                         "-fx-padding: 10 26 10 26;" +
                         "-fx-cursor: hand;";
 
-
         DropShadow glow = new DropShadow();
         glow.setRadius(22);
         glow.setSpread(0.12);
@@ -50,7 +50,7 @@ public class MenuView extends StackPane {
         playBtn.setOnMouseEntered(e -> {
             playBtn.setStyle(hover);
             playBtn.setEffect(glow);
-            playBtn.setTranslateY(-2);   // tiny lift
+            playBtn.setTranslateY(-2);
             playBtn.setScaleX(1.04);
             playBtn.setScaleY(1.04);
         });

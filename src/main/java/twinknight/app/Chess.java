@@ -17,19 +17,19 @@ public class Chess extends Application {
     public void start(Stage stage) {
         root = new BorderPane();
 
-        showMenu();
+        showOpeningMenu();
 
-        Scene scene = new Scene(root, 900, 650);
+        Scene scene = new Scene(root, 1000, 700);
         stage.setTitle("Chess");
         stage.setScene(scene);
         stage.show();
     }
 
-    private void showMenu() {
-        root.setCenter(new MenuView(this::showChessBoard));
+    private void showOpeningMenu() {
+        root.setCenter(new MenuView(this::showBoardMenu));
     }
 
-    private void showChessBoard() {
-        root.setCenter(new BoardView(game));
+    private void showBoardMenu() {
+        root.setCenter(new BoardView(game, this::showOpeningMenu));
     }
 }

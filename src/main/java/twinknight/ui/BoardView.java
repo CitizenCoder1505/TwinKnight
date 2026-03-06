@@ -8,83 +8,92 @@ import javafx.scene.effect.DropShadow;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.util.Duration;
-import twinknight.core.*;
+import twinknight.core.ChessBoard;
+import twinknight.core.ChessGame;
+import twinknight.core.Move;
+import twinknight.core.Pos;
+import twinknight.core.TimeControl;
 import twinknight.pieces.*;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 
 public class BoardView extends BorderPane {
 
     private final ChessGame game;
+    private final Runnable onExitToOpeningMenu;
 
     private final GridPane grid = new GridPane();
 
     private Pos selected = null;
-    private java.util.Set<Pos> legalTargets = java.util.Collections.emptySet();
+    private Set<Pos> legalTargets = Collections.emptySet();
 
-    // right sidebar UI
     private final Label turnLabel = new Label();
     private final Label gameLabel = new Label();
     private final TextArea movesArea = new TextArea();
 
-    // clocks (top = Black, bottom = White)
     private final Label blackClock = new Label();
     private final Label whiteClock = new Label();
     private Timeline clockTimer;
 
-    private int whiteSeconds = 10 * 60; // 10 min default
-    private int blackSeconds = 10 * 60;
+    private int whiteSeconds = 600;
+    private int blackSeconds = 600;
 
-    // board sizing
-    private static final int TILE = 74;
+    private static final int TILE = 86;
 
     private boolean resultShown = false;
 
-    // ✅ (1) endgame overlay field
     private StackPane endgameOverlay;
+    private Pane startOverlay;
 
-    public BoardView(ChessGame game) {
+    private Button undoBtn;
+    private Button newGameBtn;
+    private Button resignBtn;
+    private Button offerDrawBtn;
+    private Button exitBtn;
+    private Button acceptDrawBtn;
+    private Button declineDrawBtn;
+    private Label drawBanner;
+
+    private final List<Button> timeButtons = new ArrayList<>();
+    private TimeControl selectedTimeControl = TimeControl.defaultControl();
+    private String modeName = "OVER THE BOARD";
+    private boolean gameStarted = false;
+
+    public BoardView(ChessGame game, Runnable onExitToOpeningMenu) {
         this.game = game;
+        this.onExitToOpeningMenu = onExitToOpeningMenu;
 
-        // FULL WINDOW DARK THEME
+        game.reset();
+        applySelectedTimeControl();
+
         setStyle("-fx-background-color: #0b0c10;");
-        setPadding(new Insets(18));
+        setPadding(new Insets(12));
 
-        // ----- Board frame -----
         StackPane boardFrame = new StackPane(grid);
-        boardFrame.setPadding(new Insets(18));
+        boardFrame.setPadding(new Insets(16));
         boardFrame.setStyle(
-                "-fx-background-color: linear-gradient(to bottom, #1d1f24, #0d0f12);" +
-                        "-fx-background-radius: 26px;" +
-                        "-fx-border-radius: 26px;" +
+                "-fx-background-color: linear-gradient(to bottom, #16181d, #0d0f12);" +
+                        "-fx-background-radius: 28px;" +
+                        "-fx-border-radius: 28px;" +
                         "-fx-border-color: rgba(255,255,255,0.10);" +
                         "-fx-border-width: 1.2px;"
         );
         boardFrame.setEffect(new DropShadow(35, Color.rgb(0, 0, 0, 0.65)));
 
-        // clocks styling
         styleClockLabel(blackClock);
         styleClockLabel(whiteClock);
 
-        // black clock on top, white clock on bottom (aesthetic bar)
         HBox topBar = new HBox(blackClock);
         topBar.setPadding(new Insets(0, 8, 10, 8));
-        topBar.setStyle("-fx-background-color: transparent;");
-        HBox.setHgrow(blackClock, Priority.ALWAYS);
 
         HBox bottomBar = new HBox(whiteClock);
         bottomBar.setPadding(new Insets(10, 8, 0, 8));
-        bottomBar.setStyle("-fx-background-color: transparent;");
-        HBox.setHgrow(whiteClock, Priority.ALWAYS);
 
-        // ----- Overlay controls (floating panel over board) -----
-        VBox overlay = buildOverlayPanel();
-
-        // Put board + overlay into a single stack (overlay floats on top)
-        StackPane centerStack = new StackPane(boardFrame, overlay);
-        StackPane.setAlignment(overlay, javafx.geometry.Pos.TOP_RIGHT);
-        StackPane.setMargin(overlay, new Insets(18, 18, 0, 0));
-
-        // center column: top clock, board, bottom clock
-        VBox centerColumn = new VBox(topBar, centerStack, bottomBar);
+        VBox centerColumn = new VBox(topBar, boardFrame, bottomBar);
         centerColumn.setFillWidth(true);
         centerColumn.setAlignment(javafx.geometry.Pos.CENTER);
 
@@ -94,9 +103,11 @@ public class BoardView extends BorderPane {
 
         setRight(buildRightPanel());
 
-        // ✅ (2) create full-screen overlay once
+        startOverlay = buildStartOverlay();
         endgameOverlay = buildEndgameOverlay();
-        getChildren().add(endgameOverlay);
+
+        centerHolder.getChildren().add(startOverlay);
+        centerHolder.getChildren().add(endgameOverlay);
 
         refreshClocks();
         refresh();
@@ -105,10 +116,10 @@ public class BoardView extends BorderPane {
     private void styleClockLabel(Label lbl) {
         lbl.setTextFill(Color.rgb(235, 235, 235, 0.92));
         lbl.setStyle("-fx-font-size: 16px; -fx-font-weight: 900;");
-        lbl.setPadding(new Insets(8, 14, 8, 14));
+        lbl.setPadding(new Insets(10, 16, 10, 16));
         lbl.setBackground(new Background(new BackgroundFill(
                 javafx.scene.paint.Color.rgb(18, 18, 22, 0.85),
-                new CornerRadii(16),
+                new CornerRadii(18),
                 Insets.EMPTY
         )));
         lbl.setEffect(new DropShadow(16, Color.rgb(0, 0, 0, 0.55)));
@@ -116,209 +127,423 @@ public class BoardView extends BorderPane {
 
     private VBox buildRightPanel() {
         turnLabel.setTextFill(Color.rgb(230, 230, 230, 0.92));
-        turnLabel.setStyle("-fx-font-size: 18px; -fx-font-weight: 900;");
+        turnLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: 900;");
 
         gameLabel.setTextFill(Color.rgb(255, 215, 0, 0.92));
-        gameLabel.setStyle("-fx-font-size: 13px; -fx-font-weight: 900;");
+        gameLabel.setStyle("-fx-font-size: 12px; -fx-font-weight: 900;");
 
         Label movesTitle = new Label("MOVES");
         movesTitle.setTextFill(Color.rgb(240, 240, 240, 0.92));
-        movesTitle.setStyle("-fx-font-size: 13px; -fx-font-weight: 900; -fx-letter-spacing: 1px;");
+        movesTitle.setStyle("-fx-font-size: 12px; -fx-font-weight: 900;");
 
         movesArea.setEditable(false);
         movesArea.setWrapText(true);
-        movesArea.setPrefRowCount(18);
-
-        // Dark TextArea styling (this fixes the “white box”)
+        movesArea.setPrefRowCount(10);
+        movesArea.setPrefHeight(210);
+        movesArea.setPrefWidth(240);
         movesArea.setStyle(
                 "-fx-control-inner-background: rgba(14,14,18,0.95);" +
                         "-fx-background-color: rgba(14,14,18,0.95);" +
                         "-fx-text-fill: rgba(240,240,240,0.92);" +
-                        "-fx-highlight-fill: rgba(255,215,0,0.25);" +
-                        "-fx-highlight-text-fill: rgba(255,255,255,0.95);" +
                         "-fx-border-color: rgba(255,255,255,0.14);" +
                         "-fx-border-radius: 14px;" +
                         "-fx-background-radius: 14px;" +
                         "-fx-font-weight: 700;"
         );
 
-        Button newGame = classyButton("NEW GAME");
-        newGame.setOnAction(e -> {
-            game.reset();
-            selected = null;
-            legalTargets = java.util.Collections.emptySet();
-
-            // reset clocks too
-            whiteSeconds = 10 * 60;
-            blackSeconds = 10 * 60;
-            clocksRunning = false;
-            if (clockTimer != null) clockTimer.stop();
-            refreshClocks();
-
-            // ✅ (5) hide overlay when restarting
-            endgameOverlay.setVisible(false);
-            endgameOverlay.setManaged(false);
-            resultShown = false;
-
-            refresh();
+        undoBtn = classyButton("UNDO");
+        undoBtn.setOnAction(e -> {
+            if (!gameStarted || game.isGameOver()) return;
+            if (game.undo()) {
+                selected = null;
+                legalTargets = Collections.emptySet();
+                refresh();
+            }
         });
 
-        Button resign = classyButton("RESIGN");
-        resign.setOnAction(e -> {
+        offerDrawBtn = classyButton("OFFER DRAW");
+        offerDrawBtn.setOnAction(e -> {
+            if (!gameStarted || game.isGameOver()) return;
+            if (!game.hasDrawOffer()) {
+                game.offerDraw(game.getTurn());
+                refresh();
+            }
+        });
+
+        drawBanner = new Label("");
+        drawBanner.setTextFill(javafx.scene.paint.Color.rgb(235,235,235,0.92));
+        drawBanner.setStyle("-fx-font-size: 11px; -fx-font-weight: 800;");
+        drawBanner.setPadding(new Insets(6, 8, 6, 8));
+        drawBanner.setBackground(new Background(new BackgroundFill(
+                javafx.scene.paint.Color.rgb(30,30,36,0.85),
+                new CornerRadii(12),
+                Insets.EMPTY
+        )));
+        drawBanner.setVisible(false);
+        drawBanner.setManaged(false);
+
+        acceptDrawBtn = classyButton("ACCEPT DRAW");
+        acceptDrawBtn.setOnAction(e -> {
+            if (game.hasDrawOffer()) {
+                game.acceptDraw(game.getTurn());
+                stopClockIfRunning();
+                refresh();
+                showResultPopupIfNeeded();
+            }
+        });
+        acceptDrawBtn.setVisible(false);
+        acceptDrawBtn.setManaged(false);
+
+        declineDrawBtn = classyButton("DECLINE DRAW");
+        declineDrawBtn.setOnAction(e -> {
+            if (game.hasDrawOffer()) {
+                game.declineDraw(game.getTurn());
+                refresh();
+            }
+        });
+        declineDrawBtn.setVisible(false);
+        declineDrawBtn.setManaged(false);
+
+        newGameBtn = classyButton("NEW GAME");
+        newGameBtn.setOnAction(e -> resetBoardState());
+
+        resignBtn = classyButton("RESIGN");
+        resignBtn.setOnAction(e -> {
+            if (!gameStarted) return;
             game.resign(game.getTurn());
             stopClockIfRunning();
             refresh();
             showResultPopupIfNeeded();
         });
 
-        VBox box = new VBox(12, turnLabel, gameLabel, new Separator(), movesTitle, movesArea, newGame, resign);
-        box.setPadding(new Insets(14));
-        box.setPrefWidth(280);
+        exitBtn = classyButton("EXIT");
+        exitBtn.setOnAction(e -> {
+            Alert a = new Alert(Alert.AlertType.CONFIRMATION);
+            a.setTitle("Exit");
+            a.setHeaderText("Exit to opening screen?");
+            a.setContentText("Current setup will be cleared.");
+            Optional<ButtonType> res = a.showAndWait();
+            if (res.isPresent() && res.get() == ButtonType.OK) {
+                stopClockIfRunning();
+                onExitToOpeningMenu.run();
+            }
+        });
 
-        // Dark sidebar panel
+        undoBtn.setPrefWidth(210);
+        offerDrawBtn.setPrefWidth(210);
+        acceptDrawBtn.setPrefWidth(210);
+        declineDrawBtn.setPrefWidth(210);
+        newGameBtn.setPrefWidth(210);
+        resignBtn.setPrefWidth(210);
+        exitBtn.setPrefWidth(210);
+
+        VBox box = new VBox(
+                8,
+                turnLabel,
+                gameLabel,
+                new Separator(),
+                movesTitle,
+                movesArea,
+                undoBtn,
+                offerDrawBtn,
+                drawBanner,
+                acceptDrawBtn,
+                declineDrawBtn,
+                newGameBtn,
+                resignBtn,
+                new Separator(),
+                exitBtn
+        );
+        box.setPadding(new Insets(12));
+        box.setPrefWidth(270);
+        box.setMinWidth(270);
+        box.setMaxWidth(270);
+
         box.setStyle(
                 "-fx-background-color: linear-gradient(to bottom, rgba(18,18,22,0.92), rgba(10,10,12,0.92));" +
-                        "-fx-background-radius: 22px;" +
-                        "-fx-border-radius: 22px;" +
+                        "-fx-background-radius: 24px;" +
+                        "-fx-border-radius: 24px;" +
                         "-fx-border-color: rgba(255,255,255,0.10);" +
                         "-fx-border-width: 1px;"
         );
         box.setEffect(new DropShadow(24, Color.rgb(0, 0, 0, 0.55)));
 
+        syncControls();
         return box;
     }
 
-    private VBox buildOverlayPanel() {
+    private Pane buildStartOverlay() {
+        AnchorPane overlay = new AnchorPane();
+        overlay.setVisible(true);
+        overlay.setManaged(true);
+        overlay.setPickOnBounds(false);
+
+        VBox leftMenu = buildOverlayMenuBox();
+        VBox rightMenu = buildTimeControlBox();
+
+        AnchorPane.setLeftAnchor(leftMenu, 45.0);
+        AnchorPane.setTopAnchor(leftMenu, 95.0);
+
+        AnchorPane.setRightAnchor(rightMenu, 45.0);
+        AnchorPane.setTopAnchor(rightMenu, 95.0);
+
+        overlay.getChildren().addAll(leftMenu, rightMenu);
+        return overlay;
+    }
+
+    private VBox buildOverlayMenuBox() {
         Label title = new Label("MENU");
-        title.setTextFill(Color.rgb(240, 240, 240, 0.92));
-        title.setStyle("-fx-font-size: 13px; -fx-font-weight: 900; -fx-letter-spacing: 1px;");
+        title.setTextFill(Color.rgb(240, 240, 240, 0.95));
+        title.setStyle("-fx-font-size: 18px; -fx-font-weight: 900;");
 
-        Button playLocal = classyButton("OVER THE BOARD");
-        Button multi = classyButton("MULTIPLAYER");
-        Button help = classyButton("HELP");
-        Button settings = classyButton("SETTINGS");
+        Button overTheBoardBtn = classyButton("OVER THE BOARD");
+        Button multiplayerBtn = classyButton("MULTIPLAYER");
+        Button helpBtn = classyButton("HELP");
+        Button settingsBtn = classyButton("SETTINGS");
+        Button backBtn = classyButton("BACK");
 
-        playLocal.setOnAction(e -> {
-            game.reset();
-            selected = null;
-            legalTargets = java.util.Collections.emptySet();
-            startClock();
-
-            // ✅ (5) hide overlay when restarting
-            endgameOverlay.setVisible(false);
-            endgameOverlay.setManaged(false);
-            resultShown = false;
-
-            refresh();
-
-            VBox panel = (VBox) playLocal.getParent();
-            panel.setVisible(false);
-            panel.setManaged(false);
+        overTheBoardBtn.setOnAction(e -> {
+            modeName = "OVER THE BOARD";
+            startGameFromOverlay();
         });
 
-        multi.setOnAction(e -> new Alert(
-                Alert.AlertType.INFORMATION,
-                "Multiplayer will be wired later."
-        ).showAndWait());
+        multiplayerBtn.setOnAction(e -> {
+            modeName = "MULTIPLAYER";
+            startGameFromOverlay();
+        });
 
-        help.setOnAction(e -> new Alert(
-                Alert.AlertType.INFORMATION,
-                "How to play:\n• Click your piece\n• Click destination\n\nNow supports check, checkmate, stalemate, castling, en passant."
-        ).showAndWait());
+        helpBtn.setOnAction(e -> {
+            Alert a = new Alert(Alert.AlertType.INFORMATION);
+            a.setTitle("Help");
+            a.setHeaderText("How to start");
+            a.setContentText("Choose a time control on the right, then click Over the Board or Multiplayer.");
+            a.showAndWait();
+        });
 
-        settings.setOnAction(e -> openSettingsDialog());
+        settingsBtn.setOnAction(e -> {
+            Alert a = new Alert(Alert.AlertType.INFORMATION);
+            a.setTitle("Settings");
+            a.setHeaderText("Settings");
+            a.setContentText("Settings can be added later.");
+            a.showAndWait();
+        });
 
-        VBox box = new VBox(10, title, playLocal, multi, help, settings);
-        box.setPadding(new Insets(14));
+        backBtn.setOnAction(e -> {
+            stopClockIfRunning();
+            onExitToOpeningMenu.run();
+        });
+
+        VBox box = new VBox(14, title, overTheBoardBtn, multiplayerBtn, helpBtn, settingsBtn, backBtn);
+        box.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        box.setPadding(new Insets(20));
+        box.setPrefWidth(260);
+        box.setMaxWidth(260);
         box.setStyle(
-                "-fx-background-color: rgba(10, 10, 12, 0.72);" +
-                        "-fx-background-radius: 18px;" +
-                        "-fx-border-radius: 18px;" +
-                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                "-fx-background-color: rgba(10,10,12,0.58);" +
+                        "-fx-background-radius: 26px;" +
+                        "-fx-border-radius: 26px;" +
+                        "-fx-border-color: rgba(255,255,255,0.08);" +
                         "-fx-border-width: 1px;"
         );
-        box.setEffect(new DropShadow(22, Color.rgb(0, 0, 0, 0.55)));
+        box.setEffect(new DropShadow(20, Color.rgb(0, 0, 0, 0.40)));
         return box;
+    }
+
+    private VBox buildTimeControlBox() {
+        Label title = new Label("TIME CONTROL");
+        title.setTextFill(Color.rgb(240, 240, 240, 0.95));
+        title.setStyle("-fx-font-size: 18px; -fx-font-weight: 900;");
+
+        VBox box = new VBox(14);
+        box.setAlignment(javafx.geometry.Pos.CENTER);
+        box.setPadding(new Insets(20));
+        box.setPrefWidth(260);
+        box.setMaxWidth(260);
+        box.setStyle(
+                "-fx-background-color: rgba(10,10,12,0.58);" +
+                        "-fx-background-radius: 26px;" +
+                        "-fx-border-radius: 26px;" +
+                        "-fx-border-color: rgba(255,255,255,0.08);" +
+                        "-fx-border-width: 1px;"
+        );
+        box.setEffect(new DropShadow(20, Color.rgb(0, 0, 0, 0.40)));
+
+        box.getChildren().add(title);
+
+        for (TimeControl tc : TimeControl.presets()) {
+            Button b = classyButton(tc.label());
+            b.setPrefWidth(210);
+            b.setOnAction(e -> {
+                selectedTimeControl = tc;
+                refreshTimeControlButtons();
+            });
+            timeButtons.add(b);
+            box.getChildren().add(b);
+        }
+
+        refreshTimeControlButtons();
+        return box;
+    }
+
+    private void refreshTimeControlButtons() {
+        for (Button b : timeButtons) {
+            if (b.getText().equals(selectedTimeControl.label())) {
+                b.setStyle(selectedButtonStyle());
+                b.setEffect(new DropShadow(18, Color.rgb(255, 215, 0, 0.22)));
+            } else {
+                b.setStyle(normalButtonStyle());
+                b.setEffect(null);
+            }
+        }
+    }
+
+    private void startGameFromOverlay() {
+        gameStarted = true;
+        resultShown = false;
+        selected = null;
+        legalTargets = Collections.emptySet();
+
+        game.reset();
+        applySelectedTimeControl();
+
+        startOverlay.setVisible(false);
+        startOverlay.setManaged(false);
+
+        startClock();
+        refresh();
+    }
+
+    private void applySelectedTimeControl() {
+        whiteSeconds = selectedTimeControl.baseSeconds();
+        blackSeconds = selectedTimeControl.baseSeconds();
+        refreshClocks();
+    }
+
+    private void syncControls() {
+        boolean playable = gameStarted && !startOverlay.isVisible();
+
+        if (undoBtn != null) undoBtn.setDisable(!playable || !game.canUndo());
+
+        boolean hasOffer = playable && game.hasDrawOffer();
+        boolean opponentOffered = hasOffer && game.getDrawOfferFrom() != game.getTurn();
+
+        if (hasOffer) {
+            drawBanner.setText("Draw offered by " + game.getDrawOfferFrom());
+            drawBanner.setVisible(true);
+            drawBanner.setManaged(true);
+        } else {
+            drawBanner.setVisible(false);
+            drawBanner.setManaged(false);
+        }
+
+        acceptDrawBtn.setVisible(opponentOffered);
+        acceptDrawBtn.setManaged(opponentOffered);
+
+        declineDrawBtn.setVisible(opponentOffered);
+        declineDrawBtn.setManaged(opponentOffered);
+
+        offerDrawBtn.setDisable(!playable || game.isGameOver() || hasOffer);
+        resignBtn.setDisable(!playable || game.isGameOver());
+        newGameBtn.setDisable(!playable);
     }
 
     private Button classyButton(String text) {
         Button b = new Button(text);
-        b.setPrefWidth(200);
-        b.setPrefHeight(40);
+        b.setPrefWidth(210);
+        b.setPrefHeight(36);
         b.setFocusTraversable(false);
-
-        String normal =
-                "-fx-background-color: linear-gradient(to bottom, rgba(36,36,44,0.92), rgba(14,14,18,0.92));" +
-                        "-fx-text-fill: rgba(255,255,255,0.92);" +
-                        "-fx-font-size: 12.5px;" +
-                        "-fx-font-weight: 900;" +
-                        "-fx-background-radius: 14px;" +
-                        "-fx-border-radius: 14px;" +
-                        "-fx-border-color: rgba(255,255,255,0.16);" +
-                        "-fx-border-width: 1.0px;" +
-                        "-fx-cursor: hand;";
-
-        String hover =
-                "-fx-background-color: linear-gradient(to bottom, rgba(60,60,72,0.95), rgba(18,18,22,0.95));" +
-                        "-fx-text-fill: white;" +
-                        "-fx-font-size: 12.5px;" +
-                        "-fx-font-weight: 900;" +
-                        "-fx-background-radius: 14px;" +
-                        "-fx-border-radius: 14px;" +
-                        "-fx-border-color: rgba(255,215,0,0.45);" +
-                        "-fx-border-width: 1.2px;" +
-                        "-fx-cursor: hand;";
+        b.setStyle(normalButtonStyle());
 
         DropShadow glow = new DropShadow(18, Color.rgb(255, 215, 0, 0.18));
 
-        b.setStyle(normal);
-        b.setOnMouseEntered(e -> { b.setStyle(hover); b.setEffect(glow); b.setScaleX(1.02); b.setScaleY(1.02); });
-        b.setOnMouseExited(e -> { b.setStyle(normal); b.setEffect(null); b.setScaleX(1.0); b.setScaleY(1.0); });
+        b.setOnMouseEntered(e -> {
+            if (!timeButtons.contains(b) || !b.getText().equals(selectedTimeControl.label())) {
+                b.setStyle(hoverButtonStyle());
+            }
+            b.setEffect(glow);
+            b.setScaleX(1.02);
+            b.setScaleY(1.02);
+        });
+
+        b.setOnMouseExited(e -> {
+            if (timeButtons.contains(b) && b.getText().equals(selectedTimeControl.label())) {
+                b.setStyle(selectedButtonStyle());
+                b.setEffect(new DropShadow(18, Color.rgb(255, 215, 0, 0.22)));
+            } else {
+                b.setStyle(normalButtonStyle());
+                b.setEffect(null);
+            }
+            b.setScaleX(1.0);
+            b.setScaleY(1.0);
+        });
 
         return b;
     }
 
-    private void openSettingsDialog() {
-        Dialog<Void> dialog = new Dialog<>();
-        dialog.setTitle("Settings");
-        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
-
-        Label volLabel = new Label("Music Volume (for later):");
-        volLabel.setTextFill(Color.rgb(235, 235, 235, 0.92));
-        Slider volume = new Slider(0, 100, 60);
-        volume.setShowTickLabels(true);
-        volume.setShowTickMarks(true);
-
-        VBox content = new VBox(12, volLabel, volume);
-        content.setPadding(new Insets(16));
-        content.setStyle("-fx-background-color: rgba(18,18,22,0.92);");
-
-        dialog.getDialogPane().setContent(content);
-        dialog.getDialogPane().setStyle(
-                "-fx-background-color: rgba(18,18,22,0.96);" +
-                        "-fx-border-color: rgba(255,255,255,0.12);" +
-                        "-fx-border-width: 1px;"
-        );
-
-        dialog.showAndWait();
+    private String normalButtonStyle() {
+        return "-fx-background-color: linear-gradient(to bottom, rgba(36,36,44,0.88), rgba(14,14,18,0.88));" +
+                "-fx-text-fill: rgba(255,255,255,0.92);" +
+                "-fx-font-size: 12px;" +
+                "-fx-font-weight: 900;" +
+                "-fx-background-radius: 18px;" +
+                "-fx-border-radius: 18px;" +
+                "-fx-border-color: rgba(255,255,255,0.14);" +
+                "-fx-border-width: 1.0px;" +
+                "-fx-cursor: hand;";
     }
 
-    private boolean clocksRunning = false;
+    private String hoverButtonStyle() {
+        return "-fx-background-color: linear-gradient(to bottom, rgba(60,60,72,0.92), rgba(18,18,22,0.92));" +
+                "-fx-text-fill: white;" +
+                "-fx-font-size: 12px;" +
+                "-fx-font-weight: 900;" +
+                "-fx-background-radius: 18px;" +
+                "-fx-border-radius: 18px;" +
+                "-fx-border-color: rgba(255,215,0,0.38);" +
+                "-fx-border-width: 1.1px;" +
+                "-fx-cursor: hand;";
+    }
+
+    private String selectedButtonStyle() {
+        return "-fx-background-color: linear-gradient(to bottom, rgba(255,215,0,0.95), rgba(214,170,0,0.95));" +
+                "-fx-text-fill: black;" +
+                "-fx-font-size: 12px;" +
+                "-fx-font-weight: 900;" +
+                "-fx-background-radius: 18px;" +
+                "-fx-border-radius: 18px;" +
+                "-fx-border-color: rgba(255,255,255,0.30);" +
+                "-fx-border-width: 1.2px;" +
+                "-fx-cursor: hand;";
+    }
 
     private void startClock() {
-        if (clocksRunning) return;
-        clocksRunning = true;
-
-        if (clockTimer != null) clockTimer.stop();
+        stopClockIfRunning();
 
         clockTimer = new Timeline(new KeyFrame(Duration.seconds(1), e -> {
-            if (game.isGameOver()) return;
+            if (!gameStarted || game.isGameOver()) return;
 
-            // decrement side to move
             if (game.getTurn() == twinknight.core.Color.WHITE) {
                 if (whiteSeconds > 0) whiteSeconds--;
+                if (whiteSeconds <= 0) {
+                    whiteSeconds = 0;
+                    refreshClocks();
+                    game.loseOnTime(twinknight.core.Color.WHITE);
+                    stopClockIfRunning();
+                    refresh();
+                    showResultPopupIfNeeded();
+                    return;
+                }
             } else {
                 if (blackSeconds > 0) blackSeconds--;
+                if (blackSeconds <= 0) {
+                    blackSeconds = 0;
+                    refreshClocks();
+                    game.loseOnTime(twinknight.core.Color.BLACK);
+                    stopClockIfRunning();
+                    refresh();
+                    showResultPopupIfNeeded();
+                    return;
+                }
             }
 
             refreshClocks();
@@ -339,10 +564,17 @@ public class BoardView extends BorderPane {
     }
 
     private void refresh() {
-        turnLabel.setText("Turn: " + game.getTurn());
-        gameLabel.setText(game.getStatusLine());
+        if (!gameStarted) {
+            turnLabel.setText("Mode: " + modeName + " • " + selectedTimeControl.label());
+            gameLabel.setText("Choose mode and time control");
+        } else {
+            turnLabel.setText("Turn: " + game.getTurn() + " • " + modeName + " • " + selectedTimeControl.label());
+            gameLabel.setText(game.getStatusLine());
+        }
+
         movesArea.setText(game.getMoveListText());
 
+        syncControls();
         refreshClocks();
 
         grid.getChildren().clear();
@@ -362,21 +594,19 @@ public class BoardView extends BorderPane {
 
                 String style = "-fx-background-color: " + tileStyle + ";";
 
-                // selection highlight (gold ring)
                 if (selected != null && selected.equals(p)) {
-                    style += "-fx-border-color: rgba(255, 215, 0, 0.85); -fx-border-width: 2.2px;";
+                    style += "-fx-border-color: rgba(255,215,0,0.85); -fx-border-width: 2.2px;";
                 }
 
-                // legal move highlight (green ring)
                 if (legalTargets != null && legalTargets.contains(p)) {
-                    style += "-fx-border-color: rgba(80, 200, 120, 0.65); -fx-border-width: 2.0px;";
+                    style += "-fx-border-color: rgba(80,200,120,0.65); -fx-border-width: 2.0px;";
                 }
 
                 cell.setStyle(style);
 
                 Piece piece = board.get(p);
                 Label pieceLabel = new Label(pieceToChar(piece));
-                pieceLabel.setStyle("-fx-font-size: 38px; -fx-font-weight: 900;");
+                pieceLabel.setStyle("-fx-font-size: 44px; -fx-font-weight: 900;");
 
                 if (piece == null) {
                     pieceLabel.setText("");
@@ -397,11 +627,12 @@ public class BoardView extends BorderPane {
             }
         }
 
-        // keep as-is: popup trigger location is outside loop already (if you had it)
         showResultPopupIfNeeded();
     }
 
     private void onCellClick(Pos p) {
+        if (!gameStarted || startOverlay.isVisible() || game.isGameOver()) return;
+
         ChessBoard board = game.getChessBoard();
         Piece clicked = board.get(p);
 
@@ -422,11 +653,19 @@ public class BoardView extends BorderPane {
         }
 
         if (legalTargets != null && legalTargets.contains(p)) {
-            game.tryMove(new Move(selected, p));
+            twinknight.core.Color mover = game.getTurn();
+            boolean moved = game.tryMove(new Move(selected, p));
+            if (moved) {
+                if (mover == twinknight.core.Color.WHITE) {
+                    whiteSeconds += selectedTimeControl.incrementSeconds();
+                } else {
+                    blackSeconds += selectedTimeControl.incrementSeconds();
+                }
+            }
         }
 
         selected = null;
-        legalTargets = java.util.Collections.emptySet();
+        legalTargets = Collections.emptySet();
         refresh();
     }
 
@@ -435,30 +674,25 @@ public class BoardView extends BorderPane {
 
         boolean w = piece.getColor() == twinknight.core.Color.WHITE;
 
-        if (piece instanceof King)   return w ? "♔" : "♚";
-        if (piece instanceof Queen)  return w ? "♕" : "♛";
-        if (piece instanceof Rook)   return w ? "♖" : "♜";
+        if (piece instanceof King) return w ? "♔" : "♚";
+        if (piece instanceof Queen) return w ? "♕" : "♛";
+        if (piece instanceof Rook) return w ? "♖" : "♜";
         if (piece instanceof Bishop) return w ? "♗" : "♝";
         if (piece instanceof Knight) return w ? "♘" : "♞";
-        if (piece instanceof Pawn)   return w ? "♙" : "♟";
+        if (piece instanceof Pawn) return w ? "♙" : "♟";
 
         return "?";
     }
 
     private void stopClockIfRunning() {
         if (clockTimer != null) clockTimer.stop();
-        clocksRunning = false;
     }
 
-    // ✅ (3) build endgame overlay
     private StackPane buildEndgameOverlay() {
         StackPane overlay = new StackPane();
         overlay.setVisible(false);
         overlay.setManaged(false);
-
-        overlay.setStyle(
-                "-fx-background-color: rgba(8,8,12,0.96);"
-        );
+        overlay.setStyle("-fx-background-color: rgba(8,8,12,0.96);");
 
         Label title = new Label();
         title.setStyle("-fx-font-size: 42px; -fx-font-weight: bold;");
@@ -472,33 +706,21 @@ public class BoardView extends BorderPane {
         ok.setOnAction(e -> {
             overlay.setVisible(false);
             overlay.setManaged(false);
-            // keep your existing new game behavior (this just hides overlay)
-            // If you have a reset method, call it here.
-            game.reset();
-            selected = null;
-            legalTargets = java.util.Collections.emptySet();
-            whiteSeconds = 10 * 60;
-            blackSeconds = 10 * 60;
-            stopClockIfRunning();
-            refreshClocks();
             resultShown = false;
-            refresh();
+            resetBoardState();
         });
 
         VBox box = new VBox(20, title, reason, ok);
         box.setAlignment(javafx.geometry.Pos.CENTER);
 
         overlay.getChildren().add(box);
-
-        // store nodes for later update
         overlay.setUserData(new Label[]{title, reason});
 
         return overlay;
     }
 
-    // ✅ (4) replace popup logic
     private void showResultPopupIfNeeded() {
-        if (!game.isGameOver() || resultShown) return;
+        if (!gameStarted || !game.isGameOver() || resultShown) return;
 
         resultShown = true;
         stopClockIfRunning();
@@ -510,13 +732,32 @@ public class BoardView extends BorderPane {
         switch (game.getResultType()) {
             case WHITE_WIN -> title.setText("WHITE WINS");
             case BLACK_WIN -> title.setText("BLACK WINS");
-            case DRAW      -> title.setText("DRAW");
-            default        -> title.setText("GAME OVER");
+            case DRAW -> title.setText("DRAW");
+            default -> title.setText("GAME OVER");
         }
 
         reason.setText(game.getResultReason());
 
         endgameOverlay.setVisible(true);
         endgameOverlay.setManaged(true);
+    }
+
+    private void resetBoardState() {
+        game.reset();
+        selected = null;
+        legalTargets = Collections.emptySet();
+        resultShown = false;
+        gameStarted = false;
+
+        applySelectedTimeControl();
+
+        endgameOverlay.setVisible(false);
+        endgameOverlay.setManaged(false);
+
+        startOverlay.setVisible(true);
+        startOverlay.setManaged(true);
+
+        stopClockIfRunning();
+        refresh();
     }
 }
