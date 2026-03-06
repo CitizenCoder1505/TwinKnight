@@ -10,13 +10,26 @@ import javafx.scene.paint.*;
 
 public class MenuView extends StackPane {
 
-    public MenuView(Runnable onPlay) {
+    public MenuView(Runnable onPlay, Runnable onDatabase) {
         setAlignment(Pos.BOTTOM_CENTER);
         setPadding(new Insets(0,0,100,50));
         setBackgroundImage("/images/openingBG.png");
 
-        Button playBtn = new Button("PLAY");
-        playBtn.setPrefSize(240, 64);
+        Button databaseBtn = buildMainButton("DATABASE");
+        Button playBtn = buildMainButton("PLAY");
+
+        databaseBtn.setOnAction(e -> onDatabase.run());
+        playBtn.setOnAction(e -> onPlay.run());
+
+        VBox buttons = new VBox(18, databaseBtn, playBtn);
+        buttons.setAlignment(Pos.CENTER);
+
+        getChildren().add(buttons);
+    }
+
+    private Button buildMainButton(String text) {
+        Button btn = new Button(text);
+        btn.setPrefSize(240, 64);
 
         String normal =
                 "-fx-background-color: linear-gradient(to bottom, rgba(30,30,36,0.92), rgba(12,12,16,0.92));" +
@@ -47,28 +60,25 @@ public class MenuView extends StackPane {
         glow.setSpread(0.12);
         glow.setColor(Color.rgb(255, 255, 255, 0.22));
 
-        playBtn.setOnMouseEntered(e -> {
-            playBtn.setStyle(hover);
-            playBtn.setEffect(glow);
-            playBtn.setTranslateY(-2);
-            playBtn.setScaleX(1.04);
-            playBtn.setScaleY(1.04);
+        btn.setOnMouseEntered(e -> {
+            btn.setStyle(hover);
+            btn.setEffect(glow);
+            btn.setTranslateY(-2);
+            btn.setScaleX(1.04);
+            btn.setScaleY(1.04);
         });
 
-        playBtn.setOnMouseExited(e -> {
-            playBtn.setStyle(normal);
-            playBtn.setEffect(null);
-            playBtn.setTranslateY(0);
-            playBtn.setScaleX(1.0);
-            playBtn.setScaleY(1.0);
+        btn.setOnMouseExited(e -> {
+            btn.setStyle(normal);
+            btn.setEffect(null);
+            btn.setTranslateY(0);
+            btn.setScaleX(1.0);
+            btn.setScaleY(1.0);
         });
 
-        playBtn.setFocusTraversable(false);
-        playBtn.setStyle(normal);
-
-        playBtn.setOnAction(e -> onPlay.run());
-
-        getChildren().add(playBtn);
+        btn.setFocusTraversable(false);
+        btn.setStyle(normal);
+        return btn;
     }
 
     private void setBackgroundImage(String path) {

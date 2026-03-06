@@ -110,6 +110,40 @@ public class ChessGame {
     public ResultType getResultType() { return resultType; }
     public String getResultReason() { return resultReason; }
 
+    public List<String> getPlies() { return Collections.unmodifiableList(plies); }
+
+    public boolean loadMovesFromUci(List<String> uciMoves) {
+        if (uciMoves == null) return false;
+        reset();
+        for (String uci : uciMoves) {
+            if (!applyUciMove(uci)) return false;
+        }
+        return true;
+    }
+
+    private boolean applyUciMove(String uci) {
+        if (uci == null || uci.length() < 4) return false;
+
+        Pos from = fromUciSquare(uci.substring(0, 2));
+        Pos to = fromUciSquare(uci.substring(2, 4));
+        if (from == null || to == null) return false;
+
+        return tryMove(new Move(from, to));
+    }
+
+    private Pos fromUciSquare(String sq) {
+        if (sq == null || sq.length() != 2) return null;
+
+        char file = Character.toLowerCase(sq.charAt(0));
+        char rank = sq.charAt(1);
+
+        if (file < 'a' || file > 'h' || rank < '1' || rank > '8') return null;
+
+        int col = file - 'a';
+        int row = 8 - (rank - '0');
+        return new Pos(row, col);
+    }
+
     // ---------------- DRAW OFFER API ----------------
 
     public boolean hasDrawOffer() { return drawOfferFrom != null; }
