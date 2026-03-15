@@ -473,17 +473,7 @@ public class BoardView extends BorderPane {
 
         multiplayerBtn.setOnAction(e -> openMultiplayerDialog());
 
-        helpBtn.setOnAction(e -> {
-            showThemedPopup(
-                    "HELP",
-                    "Choose a time control on the right, then click Over the Board or Multiplayer.",
-                    false,
-                    "OK",
-                    null,
-                    null,
-                    null
-            );
-        });
+        helpBtn.setOnAction(e -> openHelpDialog());
 
         settingsBtn.setOnAction(e -> openSettingsDialog());
 
@@ -524,7 +514,136 @@ public class BoardView extends BorderPane {
             musicManager.playTrack(settings.getSelectedTrack());
         }
     }
+    private void openHelpDialog() {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Help");
 
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.OK);
+        dialog.getDialogPane().setPrefSize(860, 680);
+
+        VBox content = new VBox(14);
+        content.setPadding(new Insets(18));
+        content.setStyle(
+                "-fx-background-color: linear-gradient(to bottom, rgba(22,24,29,0.98), rgba(10,12,16,0.98));"
+        );
+
+        Label title = new Label("CHESS HELP");
+        title.setTextFill(Color.rgb(240, 240, 240, 0.95));
+        title.setStyle("-fx-font-size: 22px; -fx-font-weight: 900;");
+
+        Label intro = new Label(
+                "Every piece and every major rule is listed below. " +
+                        "The symbol is shown beside the explanation."
+        );
+        intro.setWrapText(true);
+        intro.setTextFill(Color.rgb(220, 220, 220, 0.92));
+        intro.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+
+        VBox piecesSection = new VBox(10,
+                helpSectionTitle("PIECES"),
+                pieceHelpRow("♔  King", "Moves 1 square in any direction. Protect it at all costs. If your king is trapped in check, the game is over."),
+                pieceHelpRow("♕  Queen", "Moves any number of squares horizontally, vertically, or diagonally. Strongest piece on the board."),
+                pieceHelpRow("♖  Rook", "Moves any number of squares horizontally or vertically. Also used in castling."),
+                pieceHelpRow("♗  Bishop", "Moves any number of squares diagonally. Each bishop stays on the same color it started on."),
+                pieceHelpRow("♘  Knight", "Moves in an L-shape: 2 squares in one direction and then 1 sideways. It can jump over pieces."),
+                pieceHelpRow("♙  Pawn", "Moves forward 1 square, or 2 squares from its starting position. Captures 1 square diagonally forward.")
+        );
+
+        VBox rulesSection = new VBox(10,
+                helpSectionTitle("RULES"),
+                ruleHelpRow("⚠  Check", "Your king is under attack. You must remove the threat immediately."),
+                ruleHelpRow("🏁  Checkmate", "Your king is in check and there is no legal move to escape. That loses the game."),
+                ruleHelpRow("🤝  Stalemate", "The player to move has no legal moves, but is not in check. The game is a draw."),
+                ruleHelpRow("♖♔  Castling", "A special move with king and rook. The king moves 2 squares toward the rook, and the rook jumps beside the king. Castling is not allowed if the king has moved, the rook has moved, pieces are in between, or the king passes through check."),
+                ruleHelpRow("⚔  Capture", "Most pieces capture by moving onto a square occupied by an enemy piece. Pawns capture diagonally."),
+                ruleHelpRow("✨  Promotion", "When a pawn reaches the last rank, it is promoted, usually to a queen."),
+                ruleHelpRow("🕊  En Passant", "If a pawn moves forward 2 squares and lands beside your pawn, your pawn may capture it as if it had moved only 1 square. This must be done immediately on the next move."),
+                ruleHelpRow("🔁  Draw by Agreement", "If one player offers a draw and the other accepts, the game ends in a draw."),
+                ruleHelpRow("⏰  Time Control", "Each side has limited time. If your time runs out, you lose on time unless the game rules say otherwise."),
+                ruleHelpRow("↩  Undo / Rematch", "In local play, undo can revert moves. In multiplayer, undo and rematch depend on the other player's response.")
+        );
+
+        VBox quickPlaySection = new VBox(10,
+                helpSectionTitle("HOW TO PLAY HERE"),
+                ruleHelpRow("🖱  Select and Move", "Click one of your pieces, then click a highlighted legal square to move it."),
+                ruleHelpRow("🎮  Over the Board", "Both players use the same board and device."),
+                ruleHelpRow("🌐  Multiplayer", "Two players connect and play from different devices on the same network."),
+                ruleHelpRow("🕰  Time Menu", "Choose a time control from the menu on the right before starting a game.")
+        );
+
+        content.getChildren().addAll(title, intro, piecesSection, rulesSection, quickPlaySection);
+
+        ScrollPane scrollPane = new ScrollPane(content);
+        scrollPane.setFitToWidth(true);
+        scrollPane.setStyle(
+                "-fx-background: transparent;" +
+                        "-fx-background-color: transparent;"
+        );
+
+        dialog.getDialogPane().setContent(scrollPane);
+        dialog.showAndWait();
+    }
+
+    private Label helpSectionTitle(String text) {
+        Label lbl = new Label(text);
+        lbl.setTextFill(Color.rgb(255, 215, 120, 0.96));
+        lbl.setStyle("-fx-font-size: 16px; -fx-font-weight: 900;");
+        return lbl;
+    }
+
+    private HBox pieceHelpRow(String piece, String details) {
+        Label pieceLabel = new Label(piece);
+        pieceLabel.setMinWidth(190);
+        pieceLabel.setPrefWidth(190);
+        pieceLabel.setMaxWidth(190);
+        pieceLabel.setWrapText(true);
+        pieceLabel.setTextFill(Color.rgb(245, 245, 245, 0.96));
+        pieceLabel.setStyle("-fx-font-size: 22px; -fx-font-weight: 900;");
+
+        Label detailsLabel = new Label(details);
+        detailsLabel.setWrapText(true);
+        detailsLabel.setMaxWidth(470);
+        detailsLabel.setTextFill(Color.rgb(225, 225, 225, 0.92));
+        detailsLabel.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+
+        HBox row = new HBox(18, pieceLabel, detailsLabel);
+        row.setAlignment(javafx.geometry.Pos.TOP_LEFT);
+        row.setPadding(new Insets(10, 12, 10, 12));
+        row.setStyle(
+                "-fx-background-color: rgba(255,255,255,0.05);" +
+                        "-fx-background-radius: 14px;" +
+                        "-fx-border-color: rgba(255,255,255,0.08);" +
+                        "-fx-border-radius: 14px;"
+        );
+        return row;
+    }
+
+    private HBox ruleHelpRow(String icon, String details) {
+        Label iconLabel = new Label(icon);
+        iconLabel.setMinWidth(190);
+        iconLabel.setPrefWidth(190);
+        iconLabel.setMaxWidth(190);
+        iconLabel.setWrapText(true);
+        iconLabel.setTextFill(Color.rgb(245, 245, 245, 0.96));
+        iconLabel.setStyle("-fx-font-size: 18px; -fx-font-weight: 900;");
+
+        Label detailsLabel = new Label(details);
+        detailsLabel.setWrapText(true);
+        detailsLabel.setMaxWidth(470);
+        detailsLabel.setTextFill(Color.rgb(225, 225, 225, 0.92));
+        detailsLabel.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+
+        HBox row = new HBox(18, iconLabel, detailsLabel);
+        row.setAlignment(javafx.geometry.Pos.TOP_LEFT);
+        row.setPadding(new Insets(10, 12, 10, 12));
+        row.setStyle(
+                "-fx-background-color: rgba(255,255,255,0.05);" +
+                        "-fx-background-radius: 14px;" +
+                        "-fx-border-color: rgba(255,255,255,0.08);" +
+                        "-fx-border-radius: 14px;"
+        );
+        return row;
+    }
     private void openSettingsDialog() {
         Dialog<ButtonType> dialog = new Dialog<>();
         dialog.setTitle("Settings");

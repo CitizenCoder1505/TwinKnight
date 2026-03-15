@@ -9,7 +9,7 @@ public class SettingsData {
     private double musicVolume = 0.50;
     private double soundVolume = 0.80;
 
-    private String selectedTrack = "Mozart K545";
+    private String selectedTrack = "Mozart Piano Sonata No 16";
 
     public boolean isMusicEnabled() {
         return musicEnabled;
