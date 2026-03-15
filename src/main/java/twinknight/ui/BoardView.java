@@ -16,13 +16,17 @@ import twinknight.core.Pos;
 import twinknight.core.TimeControl;
 import twinknight.net.MultiplayerSession;
 import twinknight.pieces.*;
-
+import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Dialog;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.Slider;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-
 
 public class BoardView extends BorderPane {
 
@@ -30,7 +34,7 @@ public class BoardView extends BorderPane {
     private final Runnable onExitToOpeningMenu;
 
     private final GridPane grid = new GridPane();
-
+    private final SettingsData settings = new SettingsData();
     private Pos selected = null;
     private Set<Pos> legalTargets = Collections.emptySet();
 
@@ -59,6 +63,7 @@ public class BoardView extends BorderPane {
     private Button exitBtn;
     private Button acceptDrawBtn;
     private Button declineDrawBtn;
+    private Button rematchBtn;
     private Label drawBanner;
 
     private final List<Button> timeButtons = new ArrayList<>();
@@ -70,6 +75,8 @@ public class BoardView extends BorderPane {
     private boolean multiplayerMode = false;
     private twinknight.core.Color localSide = twinknight.core.Color.WHITE;
     private boolean undoRequestPending = false;
+    private boolean leavingScreen = false;
+    private boolean rematchRequestPending = false;
 
     private StackPane themedPopupOverlay;
     private Label themedPopupTitle;
@@ -78,9 +85,14 @@ public class BoardView extends BorderPane {
     private Button themedPopupCancelBtn;
     private Runnable themedPopupOkAction;
     private Runnable themedPopupCancelAction;
+
     public BoardView(ChessGame game, Runnable onExitToOpeningMenu) {
         this.game = game;
         this.onExitToOpeningMenu = onExitToOpeningMenu;
+
+        if (selectedTimeControl == null) {
+            selectedTimeControl = TimeControl.defaultControl();
+        }
 
         game.reset();
         applySelectedTimeControl();
@@ -127,8 +139,11 @@ public class BoardView extends BorderPane {
         centerHolder.getChildren().add(themedPopupOverlay);
 
         refreshClocks();
+
+        applyAudioSettings();
         refresh();
     }
+
     private StackPane buildThemedPopupOverlay() {
         StackPane overlay = new StackPane();
         overlay.setVisible(false);
@@ -206,6 +221,7 @@ public class BoardView extends BorderPane {
         themedPopupOkAction = null;
         themedPopupCancelAction = null;
     }
+
     private void styleClockLabel(Label lbl) {
         lbl.setTextFill(Color.rgb(235, 235, 235, 0.92));
         lbl.setStyle("-fx-font-size: 16px; -fx-font-weight: 900;");
@@ -265,8 +281,14 @@ public class BoardView extends BorderPane {
         offerDrawBtn.setOnAction(e -> {
             if (!gameStarted || game.isGameOver()) return;
             if (!game.hasDrawOffer()) {
-                game.offerDraw(game.getTurn());
-                if (multiplayerMode && multiplayer != null) multiplayer.sendDrawOffer();
+                twinknight.core.Color offeringSide =
+                        multiplayerMode ? localSide : game.getTurn();
+
+                game.offerDraw(offeringSide);
+
+                if (multiplayerMode && multiplayer != null) {
+                    multiplayer.sendDrawOffer();
+                }
                 refresh();
             }
         });
@@ -316,6 +338,7 @@ public class BoardView extends BorderPane {
                     selected = null;
                     legalTargets = Collections.emptySet();
                     resultShown = false;
+                    rematchRequestPending = false;
                     gameStarted = true;
                     startClock();
                     multiplayer.sendNewGame(selectedTimeControl);
@@ -329,11 +352,25 @@ public class BoardView extends BorderPane {
                             null,
                             null,
                             null
-                    );                }
+                    );
+                }
             } else {
                 resetBoardState();
             }
         });
+
+        rematchBtn = classyButton("REMATCH");
+        rematchBtn.setOnAction(e -> {
+            if (!multiplayerMode || !game.isGameOver() || multiplayer == null) return;
+            if (rematchRequestPending) return;
+
+            rematchRequestPending = true;
+            multiplayer.sendRematchRequest();
+            gameLabel.setText("Rematch request sent...");
+            syncControls();
+        });
+        rematchBtn.setVisible(false);
+        rematchBtn.setManaged(false);
 
         resignBtn = classyButton("RESIGN");
         resignBtn.setOnAction(e -> {
@@ -347,19 +384,10 @@ public class BoardView extends BorderPane {
 
         exitBtn = classyButton("EXIT");
         exitBtn.setOnAction(e -> {
-            showThemedPopup(
-                    "EXIT",
-                    "Exit to opening screen?\nCurrent setup will be cleared.",
-                    true,
-                    "EXIT",
-                    "STAY",
-                    () -> {
-                        stopClockIfRunning();
-                        cleanupMultiplayer();
-                        onExitToOpeningMenu.run();
-                    },
-                    null
-            );
+            leavingScreen = true;
+            stopClockIfRunning();
+            cleanupMultiplayer();
+            onExitToOpeningMenu.run();
         });
 
         undoBtn.setPrefWidth(210);
@@ -367,6 +395,7 @@ public class BoardView extends BorderPane {
         acceptDrawBtn.setPrefWidth(210);
         declineDrawBtn.setPrefWidth(210);
         newGameBtn.setPrefWidth(210);
+        rematchBtn.setPrefWidth(210);
         resignBtn.setPrefWidth(210);
         exitBtn.setPrefWidth(210);
 
@@ -383,6 +412,7 @@ public class BoardView extends BorderPane {
                 acceptDrawBtn,
                 declineDrawBtn,
                 newGameBtn,
+                rematchBtn,
                 resignBtn,
                 new Separator(),
                 exitBtn
@@ -455,19 +485,10 @@ public class BoardView extends BorderPane {
             );
         });
 
-        settingsBtn.setOnAction(e -> {
-            showThemedPopup(
-                    "SETTINGS",
-                    "Settings can be added later.",
-                    false,
-                    "OK",
-                    null,
-                    null,
-                    null
-            );
-        });
+        settingsBtn.setOnAction(e -> openSettingsDialog());
 
         backBtn.setOnAction(e -> {
+            leavingScreen = true;
             stopClockIfRunning();
             cleanupMultiplayer();
             onExitToOpeningMenu.run();
@@ -488,7 +509,120 @@ public class BoardView extends BorderPane {
         box.setEffect(new DropShadow(20, Color.rgb(0, 0, 0, 0.40)));
         return box;
     }
+    private void applyAudioSettings() {
+        MusicManager musicManager = MusicManager.getInstance();
+        SoundManager soundManager = SoundManager.getInstance();
 
+        soundManager.setEnabled(settings.isSoundEnabled());
+        soundManager.setVolume(settings.getSoundVolume());
+
+        musicManager.setVolume(settings.getMusicVolume());
+        musicManager.setLoopEnabled(settings.isMusicLoop());
+        musicManager.setMusicEnabled(settings.isMusicEnabled());
+
+        if (settings.getSelectedTrack() != null && !settings.getSelectedTrack().isBlank()) {
+            musicManager.playTrack(settings.getSelectedTrack());
+        }
+    }
+
+    private void openSettingsDialog() {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Settings");
+
+        ButtonType saveType = new ButtonType("Save", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().addAll(saveType, ButtonType.CANCEL);
+
+        CheckBox musicEnabledBox = new CheckBox("Enable music");
+        musicEnabledBox.setSelected(settings.isMusicEnabled());
+
+        CheckBox soundEnabledBox = new CheckBox("Enable sound");
+        soundEnabledBox.setSelected(settings.isSoundEnabled());
+
+        CheckBox loopBox = new CheckBox("Loop selected music");
+        loopBox.setSelected(settings.isMusicLoop());
+
+        ComboBox<String> trackBox = new ComboBox<>();
+        trackBox.getItems().addAll(MusicManager.getInstance().getTrackNames());
+        trackBox.setMaxWidth(Double.MAX_VALUE);
+
+        String currentTrack = settings.getSelectedTrack();
+        if (currentTrack != null && trackBox.getItems().contains(currentTrack)) {
+            trackBox.setValue(currentTrack);
+        } else if (!trackBox.getItems().isEmpty()) {
+            trackBox.setValue(trackBox.getItems().get(0));
+        }
+
+        Slider musicSlider = new Slider(0, 100, settings.getMusicVolume() * 100.0);
+        musicSlider.setShowTickLabels(true);
+        musicSlider.setShowTickMarks(true);
+        musicSlider.setMajorTickUnit(25);
+        musicSlider.setMinorTickCount(4);
+        musicSlider.setBlockIncrement(5);
+
+        Label musicValue = new Label((int) musicSlider.getValue() + "%");
+        musicSlider.valueProperty().addListener((obs, oldV, newV) ->
+                musicValue.setText(newV.intValue() + "%"));
+
+        Slider soundSlider = new Slider(0, 100, settings.getSoundVolume() * 100.0);
+        soundSlider.setShowTickLabels(true);
+        soundSlider.setShowTickMarks(true);
+        soundSlider.setMajorTickUnit(25);
+        soundSlider.setMinorTickCount(4);
+        soundSlider.setBlockIncrement(5);
+
+        Label soundValue = new Label((int) soundSlider.getValue() + "%");
+        soundSlider.valueProperty().addListener((obs, oldV, newV) ->
+                soundValue.setText(newV.intValue() + "%"));
+
+        Button previewBtn = classyButton("PLAY SELECTED");
+        previewBtn.setOnAction(e -> {
+            String selectedTrack = trackBox.getValue();
+            if (selectedTrack == null) return;
+
+            MusicManager musicManager = MusicManager.getInstance();
+            musicManager.setVolume(musicSlider.getValue() / 100.0);
+            musicManager.setLoopEnabled(loopBox.isSelected());
+            musicManager.setMusicEnabled(musicEnabledBox.isSelected());
+
+            if (musicEnabledBox.isSelected()) {
+                musicManager.playTrack(selectedTrack);
+            } else {
+                musicManager.stop();
+            }
+        });
+
+        VBox content = new VBox(
+                12,
+                new Label("Audio Settings"),
+                musicEnabledBox,
+                soundEnabledBox,
+                loopBox,
+                new Label("Select Music"),
+                trackBox,
+                previewBtn,
+                new Label("Music Volume"),
+                new HBox(10, musicSlider, musicValue),
+                new Label("Sound Volume"),
+                new HBox(10, soundSlider, soundValue)
+        );
+
+        content.setPadding(new Insets(14));
+        dialog.getDialogPane().setContent(content);
+
+        Optional<ButtonType> result = dialog.showAndWait();
+        if (result.isEmpty() || result.get() != saveType) return;
+
+        settings.setMusicEnabled(musicEnabledBox.isSelected());
+        settings.setSoundEnabled(soundEnabledBox.isSelected());
+        settings.setMusicLoop(loopBox.isSelected());
+        settings.setMusicVolume(musicSlider.getValue() / 100.0);
+        settings.setSoundVolume(soundSlider.getValue() / 100.0);
+        settings.setSelectedTrack(trackBox.getValue());
+
+        applyAudioSettings();
+
+        gameLabel.setText("Settings updated");
+    }
     private VBox buildTimeControlBox() {
         Label title = new Label("TIME CONTROL");
         title.setTextFill(Color.rgb(240, 240, 240, 0.95));
@@ -526,6 +660,10 @@ public class BoardView extends BorderPane {
     }
 
     private void refreshTimeControlButtons() {
+        if (selectedTimeControl == null) {
+            selectedTimeControl = TimeControl.defaultControl();
+        }
+
         for (Button b : timeButtons) {
             if (b.getText().equals(selectedTimeControl.label())) {
                 b.setStyle(selectedButtonStyle());
@@ -538,6 +676,8 @@ public class BoardView extends BorderPane {
     }
 
     private void startGameFromOverlay() {
+        leavingScreen = false;
+        rematchRequestPending = false;
         gameStarted = true;
         resultShown = false;
         selected = null;
@@ -554,6 +694,10 @@ public class BoardView extends BorderPane {
     }
 
     private void applySelectedTimeControl() {
+        if (selectedTimeControl == null) {
+            selectedTimeControl = TimeControl.defaultControl();
+        }
+
         whiteSeconds = selectedTimeControl.baseSeconds();
         blackSeconds = selectedTimeControl.baseSeconds();
         refreshClocks();
@@ -571,10 +715,17 @@ public class BoardView extends BorderPane {
         }
 
         boolean hasOffer = playable && game.hasDrawOffer();
-        boolean opponentOffered = hasOffer && game.getDrawOfferFrom() != game.getTurn();
+        boolean opponentOffered = hasOffer &&
+                (multiplayerMode
+                        ? game.getDrawOfferFrom() != localSide
+                        : game.getDrawOfferFrom() != game.getTurn());
 
         if (hasOffer) {
-            drawBanner.setText("Draw offered by " + game.getDrawOfferFrom());
+            if (multiplayerMode) {
+                drawBanner.setText(game.getDrawOfferFrom() == localSide ? "You offered a draw" : "Opponent offered a draw");
+            } else {
+                drawBanner.setText("Draw offered by " + game.getDrawOfferFrom());
+            }
             drawBanner.setVisible(true);
             drawBanner.setManaged(true);
         } else {
@@ -590,7 +741,14 @@ public class BoardView extends BorderPane {
 
         offerDrawBtn.setDisable(!playable || game.isGameOver() || hasOffer);
         resignBtn.setDisable(!playable || game.isGameOver());
-        newGameBtn.setDisable(!playable);
+        newGameBtn.setDisable(!playable || (multiplayerMode && game.isGameOver()));
+
+        if (rematchBtn != null) {
+            boolean showRematch = multiplayerMode && game.isGameOver();
+            rematchBtn.setVisible(showRematch);
+            rematchBtn.setManaged(showRematch);
+            rematchBtn.setDisable(!showRematch || rematchRequestPending);
+        }
     }
 
     private Button classyButton(String text) {
@@ -774,6 +932,7 @@ public class BoardView extends BorderPane {
                 }
 
                 cell.getChildren().add(pieceLabel);
+                addBoardCoordinates(cell, r, c, light);
                 cell.setOnMouseClicked(e -> onCellClick(p));
                 grid.add(cell, c, r);
             }
@@ -782,21 +941,53 @@ public class BoardView extends BorderPane {
         showResultPopupIfNeeded();
     }
 
+    private void addBoardCoordinates(StackPane cell, int row, int col, boolean lightSquare) {
+        String textColor = lightSquare ? "rgba(20,20,24,0.72)" : "rgba(255,255,255,0.72)";
+
+        if (col == 0) {
+            Label rankLabel = new Label(String.valueOf(8 - row));
+            rankLabel.setMouseTransparent(true);
+            rankLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900; -fx-text-fill: " + textColor + ";");
+            StackPane.setAlignment(rankLabel, javafx.geometry.Pos.TOP_LEFT);
+            StackPane.setMargin(rankLabel, new Insets(4, 0, 0, 6));
+            cell.getChildren().add(rankLabel);
+        }
+
+        if (row == 7) {
+            Label fileLabel = new Label(String.valueOf((char) ('A' + col)));
+            fileLabel.setMouseTransparent(true);
+            fileLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900; -fx-text-fill: " + textColor + ";");
+            StackPane.setAlignment(fileLabel, javafx.geometry.Pos.BOTTOM_RIGHT);
+            StackPane.setMargin(fileLabel, new Insets(0, 6, 4, 0));
+            cell.getChildren().add(fileLabel);
+        }
+    }
+
     private boolean isMyTurn() {
         return !multiplayerMode || game.getTurn() == localSide;
     }
 
     private void cleanupMultiplayer() {
         if (multiplayer != null) {
-            multiplayer.close();
+            try {
+                if (multiplayerMode) {
+                    multiplayer.leaveSession();
+                } else {
+                    multiplayer.close();
+                }
+            } catch (Exception ignored) {
+            }
             multiplayer = null;
         }
         multiplayerMode = false;
         localSide = twinknight.core.Color.WHITE;
         undoRequestPending = false;
+        rematchRequestPending = false;
     }
 
     private void startMultiplayerGameAfterConnect(twinknight.core.Color assignedColor, TimeControl tc) {
+        leavingScreen = false;
+        rematchRequestPending = false;
         multiplayerMode = true;
         localSide = assignedColor;
         selectedTimeControl = tc;
@@ -809,6 +1000,26 @@ public class BoardView extends BorderPane {
 
         game.reset();
         applySelectedTimeControl();
+
+        startOverlay.setVisible(false);
+        startOverlay.setManaged(false);
+
+        startClock();
+        refresh();
+    }
+
+    private void startRematch() {
+        rematchRequestPending = false;
+        resultShown = false;
+        selected = null;
+        legalTargets = Collections.emptySet();
+        gameStarted = true;
+
+        game.reset();
+        applySelectedTimeControl();
+
+        endgameOverlay.setVisible(false);
+        endgameOverlay.setManaged(false);
 
         startOverlay.setVisible(false);
         startOverlay.setManaged(false);
@@ -844,10 +1055,23 @@ public class BoardView extends BorderPane {
             @Override
             public void onRemoteMove(Move move, int remoteWhite, int remoteBlack) {
                 Platform.runLater(() -> {
+                    Piece movingPiece = game.getChessBoard().get(move.from());
+                    Piece targetPiece = game.getChessBoard().get(move.to());
+
+                    boolean wasCapture = targetPiece != null;
+                    boolean wasPromotion = isPromotionMove(movingPiece, move.to());
+
                     boolean moved = game.tryMove(move);
                     if (moved) {
                         whiteSeconds = remoteWhite;
                         blackSeconds = remoteBlack;
+
+                        playMoveSound(wasCapture, wasPromotion);
+
+                        if (game.isInCheck(game.getTurn())) {
+                            SoundManager.getInstance().playCheck();
+                        }
+
                         selected = null;
                         legalTargets = Collections.emptySet();
                         refresh();
@@ -858,7 +1082,12 @@ public class BoardView extends BorderPane {
             @Override
             public void onRemoteDrawOffer() {
                 Platform.runLater(() -> {
-                    game.offerDraw(game.getTurn());
+                    twinknight.core.Color remoteSide =
+                            (localSide == twinknight.core.Color.WHITE)
+                                    ? twinknight.core.Color.BLACK
+                                    : twinknight.core.Color.WHITE;
+
+                    game.offerDraw(remoteSide);
                     refresh();
                 });
             }
@@ -866,17 +1095,28 @@ public class BoardView extends BorderPane {
             @Override
             public void onRemoteDrawAccept() {
                 Platform.runLater(() -> {
-                    game.acceptDraw(localSide);
+                    twinknight.core.Color remoteSide =
+                            (localSide == twinknight.core.Color.WHITE)
+                                    ? twinknight.core.Color.BLACK
+                                    : twinknight.core.Color.WHITE;
+
+                    game.acceptDraw(remoteSide);
                     stopClockIfRunning();
                     refresh();
                     showResultPopupIfNeeded();
                 });
             }
 
+
             @Override
             public void onRemoteDrawDecline() {
                 Platform.runLater(() -> {
-                    game.declineDraw(localSide);
+                    twinknight.core.Color remoteSide =
+                            (localSide == twinknight.core.Color.WHITE)
+                                    ? twinknight.core.Color.BLACK
+                                    : twinknight.core.Color.WHITE;
+
+                    game.declineDraw(remoteSide);
                     refresh();
                 });
             }
@@ -956,6 +1196,7 @@ public class BoardView extends BorderPane {
                     selected = null;
                     legalTargets = Collections.emptySet();
                     resultShown = false;
+                    rematchRequestPending = false;
                     gameStarted = true;
                     startClock();
                     refresh();
@@ -963,8 +1204,46 @@ public class BoardView extends BorderPane {
             }
 
             @Override
+            public void onRemoteRematchRequest() {
+                Platform.runLater(() -> {
+                    rematchRequestPending = false;
+                    if (multiplayer != null) {
+                        multiplayer.sendRematchAccept();
+                    }
+                    startRematch();
+                });
+            }
+
+            @Override
+            public void onRemoteRematchAccept() {
+                Platform.runLater(() -> {
+                    rematchRequestPending = false;
+                    startRematch();
+                });
+            }
+
+            @Override
+            public void onRemoteRematchDecline() {
+                Platform.runLater(() -> {
+                    rematchRequestPending = false;
+                    showThemedPopup(
+                            "REMATCH DECLINED",
+                            "Opponent declined the rematch request.",
+                            false,
+                            "OK",
+                            null,
+                            null,
+                            null
+                    );
+                    syncControls();
+                });
+            }
+
+            @Override
             public void onDisconnected(String reason) {
                 Platform.runLater(() -> {
+                    if (leavingScreen) return;
+
                     stopClockIfRunning();
                     cleanupMultiplayer();
 
@@ -974,7 +1253,7 @@ public class BoardView extends BorderPane {
                             false,
                             "OK",
                             null,
-                            null,
+                            () -> onExitToOpeningMenu.run(),
                             null
                     );
                 });
@@ -998,6 +1277,10 @@ public class BoardView extends BorderPane {
     }
 
     private void openMultiplayerDialog() {
+        if (selectedTimeControl == null) {
+            selectedTimeControl = TimeControl.defaultControl();
+        }
+
         Dialog<ButtonType> dialog = new Dialog<>();
         dialog.setTitle("Multiplayer");
 
@@ -1099,6 +1382,13 @@ public class BoardView extends BorderPane {
 
         if (legalTargets != null && legalTargets.contains(p)) {
             twinknight.core.Color mover = game.getTurn();
+
+            Piece movingPiece = board.get(selected);
+            Piece targetPiece = board.get(p);
+
+            boolean wasCapture = targetPiece != null;
+            boolean wasPromotion = isPromotionMove(movingPiece, p);
+
             Move move = new Move(selected, p);
             boolean moved = game.tryMove(move);
             if (moved) {
@@ -1106,6 +1396,12 @@ public class BoardView extends BorderPane {
                     whiteSeconds += selectedTimeControl.incrementSeconds();
                 } else {
                     blackSeconds += selectedTimeControl.incrementSeconds();
+                }
+
+                playMoveSound(wasCapture, wasPromotion);
+
+                if (game.isInCheck(game.getTurn())) {
+                    SoundManager.getInstance().playCheck();
                 }
 
                 if (multiplayerMode && multiplayer != null) {
@@ -1117,6 +1413,23 @@ public class BoardView extends BorderPane {
         selected = null;
         legalTargets = Collections.emptySet();
         refresh();
+    }
+
+    private boolean isPromotionMove(Piece movingPiece, Pos destination) {
+        if (!(movingPiece instanceof Pawn)) return false;
+
+        return (movingPiece.getColor() == twinknight.core.Color.WHITE && destination.row() == 0)
+                || (movingPiece.getColor() == twinknight.core.Color.BLACK && destination.row() == 7);
+    }
+
+    private void playMoveSound(boolean wasCapture, boolean wasPromotion) {
+        if (wasPromotion) {
+            SoundManager.getInstance().playPromotion();
+        } else if (wasCapture) {
+            SoundManager.getInstance().playCapture();
+        } else {
+            SoundManager.getInstance().playMove();
+        }
     }
 
     private String pieceToChar(Piece piece) {
@@ -1193,6 +1506,8 @@ public class BoardView extends BorderPane {
     }
 
     private void resetBoardState() {
+        leavingScreen = false;
+        rematchRequestPending = false;
         cleanupMultiplayer();
 
         game.reset();

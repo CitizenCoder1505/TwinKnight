@@ -10,7 +10,6 @@ import javafx.scene.paint.Color;
 import twinknight.core.*;
 import twinknight.pieces.*;
 
-import java.util.Collections;
 import java.util.List;
 
 public class GameReplayView extends BorderPane {
@@ -103,11 +102,11 @@ public class GameReplayView extends BorderPane {
             refreshReplay();
         });
         nextBtn.setOnAction(e -> {
-            if (plyIndex < record.uciMoves().size()) plyIndex++;
+            if (plyIndex < record.sanMoves().size()) plyIndex++;
             refreshReplay();
         });
         endBtn.setOnAction(e -> {
-            plyIndex = record.uciMoves().size();
+            plyIndex = record.sanMoves().size();
             refreshReplay();
         });
         backBtn.setOnAction(e -> onBack.run());
@@ -180,18 +179,37 @@ public class GameReplayView extends BorderPane {
 
     private void refreshReplay() {
         replayGame.reset();
-        List<String> subset = record.uciMoves().subList(0, plyIndex);
-        replayGame.loadMovesFromUci(subset);
 
-        statusLabel.setText("Showing ply " + plyIndex + " / " + record.uciMoves().size()
-                + "\nSide to move: " + replayGame.getTurn()
-                + (replayGame.getStatusLine().isBlank() ? "" : "\nStatus: " + replayGame.getStatusLine()));
+        int loaded = 0;
+        int brokenAt = -1;
 
-        movesArea.setText(buildMovesText());
+        for (int i = 0; i < plyIndex && i < record.sanMoves().size(); i++) {
+            if (!replayGame.playSanMove(record.sanMoves().get(i))) {
+                brokenAt = i + 1;
+                break;
+            }
+            loaded++;
+        }
+
+        StringBuilder status = new StringBuilder();
+        status.append("Showing ply ").append(loaded).append(" / ").append(record.sanMoves().size());
+        status.append("\nSide to move: ").append(replayGame.getTurn());
+
+        if (!replayGame.getStatusLine().isBlank()) {
+            status.append("\nStatus: ").append(replayGame.getStatusLine());
+        }
+
+        if (brokenAt != -1) {
+            status.append("\nBroken database move at ply ").append(brokenAt)
+                    .append(": ").append(record.sanMoves().get(brokenAt - 1));
+        }
+
+        statusLabel.setText(status.toString());
+        movesArea.setText(buildMovesText(loaded, brokenAt));
         drawBoard();
     }
 
-    private String buildMovesText() {
+    private String buildMovesText(int loaded, int brokenAt) {
         StringBuilder sb = new StringBuilder();
         List<String> san = replayGame.getPlies();
 
@@ -202,9 +220,12 @@ public class GameReplayView extends BorderPane {
             sb.append("\n");
         }
 
-        if (plyIndex < record.uciMoves().size()) {
-            sb.append("\nNext move: ").append(record.uciMoves().get(plyIndex));
+        if (brokenAt != -1) {
+            sb.append("\nFailed SAN: ").append(record.sanMoves().get(brokenAt - 1));
+        } else if (loaded < record.sanMoves().size()) {
+            sb.append("\nNext move: ").append(record.sanMoves().get(loaded));
         }
+
         return sb.toString();
     }
 
@@ -238,8 +259,31 @@ public class GameReplayView extends BorderPane {
                 }
 
                 cell.getChildren().add(pieceLabel);
+                addBoardCoordinates(cell, r, c, light);
                 grid.add(cell, c, r);
             }
+        }
+    }
+
+    private void addBoardCoordinates(StackPane cell, int row, int col, boolean lightSquare) {
+        String textColor = lightSquare ? "rgba(20,20,24,0.72)" : "rgba(255,255,255,0.72)";
+
+        if (col == 0) {
+            Label rankLabel = new Label(String.valueOf(8 - row));
+            rankLabel.setMouseTransparent(true);
+            rankLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900; -fx-text-fill: " + textColor + ";");
+            StackPane.setAlignment(rankLabel, javafx.geometry.Pos.TOP_LEFT);
+            StackPane.setMargin(rankLabel, new Insets(4, 0, 0, 6));
+            cell.getChildren().add(rankLabel);
+        }
+
+        if (row == 7) {
+            Label fileLabel = new Label(String.valueOf((char) ('A' + col)));
+            fileLabel.setMouseTransparent(true);
+            fileLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900; -fx-text-fill: " + textColor + ";");
+            StackPane.setAlignment(fileLabel, javafx.geometry.Pos.BOTTOM_RIGHT);
+            StackPane.setMargin(fileLabel, new Insets(0, 6, 4, 0));
+            cell.getChildren().add(fileLabel);
         }
     }
 

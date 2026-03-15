@@ -32,10 +32,9 @@ public class ChessGame {
     // Threefold repetition
     private final Map<String, Integer> repetition = new HashMap<>();
 
-    // Draw offer: null = none, otherwise which side offered
+    // Draw offer
     private Color drawOfferFrom = null;
 
-    // ---------------- UNDO SNAPSHOT ----------------
     private static class Snapshot {
         final ChessBoard board;
         final Color turn;
@@ -109,42 +108,146 @@ public class ChessGame {
     public String getStatusLine() { return statusLine; }
     public ResultType getResultType() { return resultType; }
     public String getResultReason() { return resultReason; }
-
     public List<String> getPlies() { return Collections.unmodifiableList(plies); }
 
-    public boolean loadMovesFromUci(List<String> uciMoves) {
-        if (uciMoves == null) return false;
+    public int loadMovesFromSan(List<String> sanMoves) {
         reset();
-        for (String uci : uciMoves) {
-            if (!applyUciMove(uci)) return false;
+        if (sanMoves == null) return 0;
+
+        int loaded = 0;
+        for (String san : sanMoves) {
+            if (!playSanMove(san)) break;
+            loaded++;
         }
-        return true;
+        return loaded;
     }
 
-    private boolean applyUciMove(String uci) {
-        if (uci == null || uci.length() < 4) return false;
-
-        Pos from = fromUciSquare(uci.substring(0, 2));
-        Pos to = fromUciSquare(uci.substring(2, 4));
-        if (from == null || to == null) return false;
-
-        return tryMove(new Move(from, to));
+    public boolean playSanMove(String san) {
+        if (san == null || san.isBlank() || gameOver) return false;
+        return applySanMove(san.trim());
     }
 
-    private Pos fromUciSquare(String sq) {
-        if (sq == null || sq.length() != 2) return null;
+    private boolean applySanMove(String san) {
+        String target = normalizeSan(san);
 
-        char file = Character.toLowerCase(sq.charAt(0));
-        char rank = sq.charAt(1);
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                Pos from = new Pos(r, c);
+                Piece piece = board.get(from);
 
-        if (file < 'a' || file > 'h' || rank < '1' || rank > '8') return null;
+                if (piece == null || piece.getColor() != turn) continue;
 
-        int col = file - 'a';
-        int row = 8 - (rank - '0');
-        return new Pos(row, col);
+                for (int rr = 0; rr < 8; rr++) {
+                    for (int cc = 0; cc < 8; cc++) {
+                        Move trial = new Move(from, new Pos(rr, cc));
+
+                        if (!isLegalMove(trial, turn)) continue;
+                        if (!tryMove(trial)) continue;
+
+                        String played = plies.get(plies.size() - 1);
+                        boolean match = sanMatchesTarget(played, target);
+
+                        if (match) {
+                            return true;
+                        }
+
+                        undo();
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
-    // ---------------- DRAW OFFER API ----------------
+    private boolean sanMatchesTarget(String playedSan, String targetSan) {
+        String played = normalizeSan(playedSan);
+        String target = normalizeSan(targetSan);
+
+        if (played.equals(target)) return true;
+
+        if (hasExplicitSanDisambiguation(target)) {
+            return false;
+        }
+
+        String playedLoose = loosenSan(played);
+        String targetLoose = loosenSan(target);
+
+        return playedLoose.equals(targetLoose);
+    }
+
+    private boolean hasExplicitSanDisambiguation(String san) {
+        String s = normalizeSan(san);
+        if (s.isEmpty() || s.equals("O-O") || s.equals("O-O-O")) return false;
+        if (s.charAt(0) < 'A' || s.charAt(0) > 'Z' || s.charAt(0) == 'O') return false;
+
+        int destStart = -1;
+        for (int i = s.length() - 2; i >= 1; i--) {
+            char f = s.charAt(i);
+            char r = s.charAt(i + 1);
+            if (f >= 'a' && f <= 'h' && r >= '1' && r <= '8') {
+                destStart = i;
+                break;
+            }
+        }
+        if (destStart == -1) return false;
+
+        String between = s.substring(1, destStart).replace("x", "");
+        between = between.replaceAll("=[QRBN]", "");
+        return !between.isEmpty();
+    }
+
+    private String loosenSan(String san) {
+        if (san == null || san.isBlank()) return "";
+
+        String s = normalizeSan(san);
+
+        if (s.equals("O-O") || s.equals("O-O-O")) return s;
+
+        if (s.matches("^[KQRBN][a-h1-8]{1,2}x?[a-h][1-8](=Q)?$")) {
+            char piece = s.charAt(0);
+            String rest = s.substring(1);
+
+            int destStart = -1;
+            for (int i = rest.length() - 2; i >= 0; i--) {
+                if (i + 1 < rest.length()
+                        && rest.charAt(i) >= 'a' && rest.charAt(i) <= 'h'
+                        && rest.charAt(i + 1) >= '1' && rest.charAt(i + 1) <= '8') {
+                    destStart = i;
+                    break;
+                }
+            }
+
+            if (destStart != -1) {
+                String dest = rest.substring(destStart, destStart + 2);
+                boolean capture = rest.contains("x");
+                String promo = rest.contains("=") ? rest.substring(rest.indexOf('=')) : "";
+                return "" + piece + (capture ? "x" : "") + dest + promo;
+            }
+        }
+
+        return s;
+    }
+
+    private String normalizeSan(String san) {
+        String s = san.trim();
+
+        s = s.replace("0-0-0", "O-O-O")
+                .replace("0-0", "O-O")
+                .replace("–", "-")
+                .replace("—", "-")
+                .replace("ep", "")
+                .replace("e.p.", "");
+
+        s = s.replaceAll("\\{[^}]*}", "");
+        s = s.replaceAll("\\([^)]*\\)", "");
+        s = s.replaceAll("[!?]+", "");
+        s = s.replaceAll("(1-0|0-1|1/2-1/2|\\*)$", "");
+        s = s.replace("+", "").replace("#", "");
+        s = s.replaceAll("\\s+", "");
+
+        return s;
+    }
 
     public boolean hasDrawOffer() { return drawOfferFrom != null; }
     public Color getDrawOfferFrom() { return drawOfferFrom; }
@@ -174,8 +277,6 @@ public class ChessGame {
     private void clearDrawOfferOnMove() {
         drawOfferFrom = null;
     }
-
-    // ---------------- RESET ----------------
 
     public void reset() {
         history.clear();
@@ -229,8 +330,6 @@ public class ChessGame {
 
         bumpRepetitionKey();
     }
-
-    // ---------------- UNDO API ----------------
 
     public boolean canUndo() {
         return !history.isEmpty();
@@ -299,8 +398,6 @@ public class ChessGame {
         drawOfferFrom = s.drawOfferFrom;
     }
 
-    // ---------------- UI helpers ----------------
-
     public String getMoveListText() {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < plies.size(); i += 2) {
@@ -360,8 +457,6 @@ public class ChessGame {
         statusLine = resultReason;
     }
 
-    // ---------------- main move ----------------
-
     public boolean tryMove(Move m) {
         if (m == null || gameOver) return false;
 
@@ -377,6 +472,10 @@ public class ChessGame {
 
         boolean isCastle = isCastlingMove(moving, m);
         boolean isEP = isEnPassantCapture(moving, m);
+        boolean promoted = (moving instanceof Pawn)
+                && ((moving.getColor() == Color.WHITE && m.to().row() == 0)
+                || (moving.getColor() == Color.BLACK && m.to().row() == 7));
+        String san = buildSAN(m, moving, captured, isCastle, isEP, promoted);
 
         Pos epVictimBefore = enPassantVictim;
 
@@ -395,14 +494,11 @@ public class ChessGame {
             board.move(m.from(), m.to());
         }
 
-        boolean promoted = false;
         if (moving instanceof Pawn) {
             if (moving.getColor() == Color.WHITE && m.to().row() == 0) {
                 board.set(m.to(), new Queen(Color.WHITE));
-                promoted = true;
             } else if (moving.getColor() == Color.BLACK && m.to().row() == 7) {
                 board.set(m.to(), new Queen(Color.BLACK));
-                promoted = true;
             }
         }
 
@@ -419,8 +515,6 @@ public class ChessGame {
 
         if (pawnMove || captureMove) halfmoveClock = 0;
         else halfmoveClock++;
-
-        String san = buildSAN(m, moving, captured, isCastle, isEP, promoted);
 
         turn = turn.opposite();
 
@@ -469,8 +563,6 @@ public class ChessGame {
         statusLine = reason;
         drawOfferFrom = null;
     }
-
-    // ---------------- SAN ----------------
 
     private String buildSAN(Move m, Piece moving, Piece captured, boolean isCastle, boolean isEP, boolean promoted) {
         if (isCastle) return (m.to().col() == 6) ? "O-O" : "O-O-O";
@@ -538,8 +630,6 @@ public class ChessGame {
         return "" + file + rank;
     }
 
-    // ---------------- repetition key ----------------
-
     private void bumpRepetitionKey() {
         String k = positionKey();
         repetition.put(k, repetition.getOrDefault(k, 0) + 1);
@@ -585,8 +675,6 @@ public class ChessGame {
         if (s.length() == 0) s.append('-');
         return s.toString();
     }
-
-    // ---------------- legality ----------------
 
     private boolean isLegalMove(Move m, Color mover) {
         if (m == null) return false;

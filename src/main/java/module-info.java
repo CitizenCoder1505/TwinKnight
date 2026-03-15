@@ -14,4 +14,5 @@ module com.example.twinknight {
     opens twinknight to javafx.fxml;
     exports twinknight;
     exports twinknight.app;
+    requires javafx.media;
 }

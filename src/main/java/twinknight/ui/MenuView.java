@@ -22,7 +22,7 @@ public class MenuView extends StackPane {
         playBtn.setOnAction(e -> onPlay.run());
 
         VBox buttons = new VBox(18, databaseBtn, playBtn);
-        buttons.setAlignment(Pos.CENTER);
+        buttons.setAlignment(Pos.BOTTOM_CENTER);
 
         getChildren().add(buttons);
     }

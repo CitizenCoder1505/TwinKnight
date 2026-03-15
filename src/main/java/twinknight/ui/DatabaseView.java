@@ -76,7 +76,7 @@ public class DatabaseView extends BorderPane {
                 openBtn.setDisable(true);
             } else {
                 details.setText(selected.detailsText()
-                        + "\n\nStored moves: " + selected.uciMoves().size()
+                        + "\n\nStored moves: " + selected.sanMoves().size()
                         + " half-moves");
                 openBtn.setDisable(false);
             }

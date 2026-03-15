@@ -11,7 +11,7 @@ public record DatabaseGame(
         String date,
         String result,
         String description,
-        List<String> uciMoves
+        List<String> sanMoves
 ) {
     public String summaryLine() {
         return white + " vs " + black + " • " + event + " • " + result;

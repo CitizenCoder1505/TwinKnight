@@ -1,188 +1,219 @@
 package twinknight.net;
 
-import twinknight.core.Color;
 import twinknight.core.Move;
 import twinknight.core.Pos;
 import twinknight.core.TimeControl;
 
-import java.io.*;
-import java.net.*;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
-public final class MultiplayerSession implements AutoCloseable {
+public class MultiplayerSession implements Closeable {
 
     public interface Listener {
         void onInfo(String text);
-        void onConnected(Color localColor, TimeControl tc, String peerAddress);
-        void onRemoteMove(Move move, int whiteSeconds, int blackSeconds);
+        void onConnected(twinknight.core.Color assignedColor, TimeControl tc, String peerAddress);
+        void onRemoteMove(Move move, int remoteWhite, int remoteBlack);
         void onRemoteDrawOffer();
         void onRemoteDrawAccept();
         void onRemoteDrawDecline();
         void onRemoteResign();
-        void onRemoteLoseOnTime(Color loser);
+        void onRemoteLoseOnTime(twinknight.core.Color loser);
         void onRemoteUndoRequest();
         void onRemoteUndoAccept();
         void onRemoteUndoDecline();
         void onRemoteNewGame(TimeControl tc);
+
+        void onRemoteRematchRequest();
+        void onRemoteRematchAccept();
+        void onRemoteRematchDecline();
+
         void onDisconnected(String reason);
         void onError(String message, Exception ex);
     }
 
     private final Listener listener;
+    private final boolean host;
 
     private ServerSocket serverSocket;
     private Socket socket;
     private BufferedReader in;
-    private PrintWriter out;
+    private BufferedWriter out;
+    private Thread readerThread;
 
     private volatile boolean closed = false;
-    private volatile Color localColor;
-    private volatile TimeControl timeControl;
-    private volatile boolean host;
+    private volatile boolean leaveSent = false;
 
-    private MultiplayerSession(Listener listener) {
+    private TimeControl agreedTimeControl;
+
+    private MultiplayerSession(boolean host, Listener listener) {
+        this.host = host;
         this.listener = listener;
     }
 
     public static MultiplayerSession host(int port, TimeControl tc, Listener listener) throws IOException {
-        MultiplayerSession session = new MultiplayerSession(listener);
-        session.host = true;
-        session.serverSocket = new ServerSocket(port);
+        MultiplayerSession session = new MultiplayerSession(true, listener);
+        session.agreedTimeControl = tc;
+        session.startHosting(port);
+        return session;
+    }
 
-        Thread acceptThread = new Thread(() -> session.acceptClient(tc), "chess-host-accept");
+    public static MultiplayerSession join(String ip, int port, Listener listener) throws IOException {
+        MultiplayerSession session = new MultiplayerSession(false, listener);
+        session.startJoining(ip, port);
+        return session;
+    }
+
+    public boolean isHost() {
+        return host;
+    }
+
+    private void startHosting(int port) throws IOException {
+        serverSocket = new ServerSocket(port);
+
+        Thread acceptThread = new Thread(() -> {
+            try {
+                listener.onInfo("Hosting on port " + port + ". Waiting for opponent...");
+                Socket accepted = serverSocket.accept();
+                if (closed) {
+                    accepted.close();
+                    return;
+                }
+                attachSocket(accepted);
+                sendRaw("WELCOME|" + agreedTimeControl.baseSeconds() + "|" + agreedTimeControl.incrementSeconds());
+                listener.onConnected(
+                        twinknight.core.Color.WHITE,
+                        agreedTimeControl,
+                        accepted.getInetAddress().getHostAddress()
+                );
+            } catch (IOException e) {
+                if (!closed) {
+                    listener.onError("Failed while hosting.", e);
+                }
+            }
+        }, "multiplayer-accept");
+
         acceptThread.setDaemon(true);
         acceptThread.start();
-
-        return session;
     }
 
-    public static MultiplayerSession join(String hostIp, int port, Listener listener) throws IOException {
-        MultiplayerSession session = new MultiplayerSession(listener);
-        session.host = false;
-
-        Socket s = new Socket();
-        s.connect(new InetSocketAddress(hostIp, port), 5000);
-        session.attachSocket(s);
-
-        listener.onInfo("Connected to host. Waiting for game start...");
-        session.startReader();
-
-        return session;
+    private void startJoining(String ip, int port) throws IOException {
+        listener.onInfo("Connecting to " + ip + ":" + port + " ...");
+        Socket s = new Socket(ip, port);
+        attachSocket(s);
     }
 
-    private void acceptClient(TimeControl tc) {
-        try {
-            listener.onInfo("Waiting for opponent on port " + serverSocket.getLocalPort() + "...");
-            Socket s = serverSocket.accept();
-            attachSocket(s);
-
-            localColor = Color.WHITE;
-            timeControl = tc;
-
-            sendRaw("START|" + Color.BLACK.name() + "|" + tc.baseSeconds() + "|" + tc.incrementSeconds());
-            listener.onConnected(Color.WHITE, tc, socket.getInetAddress().getHostAddress());
-
-            startReader();
-        } catch (Exception ex) {
-            if (!closed) {
-                listener.onError("Failed while waiting for opponent.", ex);
-                close();
-            }
-        }
-    }
-
-    private void attachSocket(Socket s) throws IOException {
+    private synchronized void attachSocket(Socket s) throws IOException {
         this.socket = s;
         this.in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-        this.out = new PrintWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8), true);
+        this.out = new BufferedWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8));
+        startReader();
     }
 
     private void startReader() {
-        Thread reader = new Thread(() -> {
+        readerThread = new Thread(() -> {
             try {
                 String line;
                 while (!closed && (line = in.readLine()) != null) {
                     handleLine(line);
                 }
+
                 if (!closed) {
                     listener.onDisconnected("Opponent disconnected.");
                     close();
                 }
-            } catch (Exception ex) {
+            } catch (IOException e) {
                 if (!closed) {
-                    listener.onError("Connection lost.", ex);
                     listener.onDisconnected("Connection lost.");
                     close();
                 }
             }
-        }, "chess-net-reader");
+        }, "multiplayer-reader");
 
-        reader.setDaemon(true);
-        reader.start();
+        readerThread.setDaemon(true);
+        readerThread.start();
     }
 
     private void handleLine(String line) {
-        String[] p = line.split("\\|");
-        if (p.length == 0) return;
+        try {
+            String[] parts = line.split("\\|");
 
-        switch (p[0]) {
-            case "START" -> {
-                // client receives assigned color from host
-                localColor = Color.valueOf(p[1]);
-                int base = Integer.parseInt(p[2]);
-                int inc = Integer.parseInt(p[3]);
-                timeControl = new TimeControl(base, inc, (base / 60) + "+" + inc);
+            switch (parts[0]) {
+                case "WELCOME" -> {
+                    int base = Integer.parseInt(parts[1]);
+                    int inc = Integer.parseInt(parts[2]);
+                    agreedTimeControl = TimeControl.ofMinutes(base / 60, inc);
+                    listener.onConnected(
+                            twinknight.core.Color.BLACK,
+                            agreedTimeControl,
+                            socket.getInetAddress().getHostAddress()
+                    );
+                }
 
-                String peer = socket != null ? socket.getInetAddress().getHostAddress() : "unknown";
-                listener.onConnected(localColor, timeControl, peer);
+                case "MOVE" -> {
+                    Pos from = parsePos(parts[1]);
+                    Pos to = parsePos(parts[2]);
+                    int white = Integer.parseInt(parts[3]);
+                    int black = Integer.parseInt(parts[4]);
+                    listener.onRemoteMove(new Move(from, to), white, black);
+                }
+
+                case "DRAW_OFFER" -> listener.onRemoteDrawOffer();
+                case "DRAW_ACCEPT" -> listener.onRemoteDrawAccept();
+                case "DRAW_DECLINE" -> listener.onRemoteDrawDecline();
+                case "RESIGN" -> listener.onRemoteResign();
+
+                case "LOSE_ON_TIME" -> {
+                    twinknight.core.Color loser = twinknight.core.Color.valueOf(parts[1]);
+                    listener.onRemoteLoseOnTime(loser);
+                }
+
+                case "UNDO_REQUEST" -> listener.onRemoteUndoRequest();
+                case "UNDO_ACCEPT" -> listener.onRemoteUndoAccept();
+                case "UNDO_DECLINE" -> listener.onRemoteUndoDecline();
+
+                case "NEW_GAME" -> {
+                    int base = Integer.parseInt(parts[1]);
+                    int inc = Integer.parseInt(parts[2]);
+                    TimeControl tc = TimeControl.ofMinutes(base / 60, inc);
+                    agreedTimeControl = tc;
+                    listener.onRemoteNewGame(tc);
+                }
+
+                case "REMATCH_REQUEST" -> listener.onRemoteRematchRequest();
+                case "REMATCH_ACCEPT" -> listener.onRemoteRematchAccept();
+                case "REMATCH_DECLINE" -> listener.onRemoteRematchDecline();
+
+                case "LEAVE" -> {
+                    listener.onDisconnected("Opponent left the match.");
+                    close();
+                }
+
+                default -> listener.onInfo("Unknown network message: " + line);
             }
-
-            case "MOVE" -> {
-                Move move = new Move(
-                        new Pos(Integer.parseInt(p[1]), Integer.parseInt(p[2])),
-                        new Pos(Integer.parseInt(p[3]), Integer.parseInt(p[4]))
-                );
-                int whiteSeconds = Integer.parseInt(p[5]);
-                int blackSeconds = Integer.parseInt(p[6]);
-                listener.onRemoteMove(move, whiteSeconds, blackSeconds);
-            }
-
-            case "DRAW_OFFER" -> listener.onRemoteDrawOffer();
-            case "DRAW_ACCEPT" -> listener.onRemoteDrawAccept();
-            case "DRAW_DECLINE" -> listener.onRemoteDrawDecline();
-            case "RESIGN" -> listener.onRemoteResign();
-            case "UNDO_REQ" -> listener.onRemoteUndoRequest();
-            case "UNDO_ACCEPT" -> listener.onRemoteUndoAccept();
-            case "UNDO_DECLINE" -> listener.onRemoteUndoDecline();
-
-            case "TIME_LOSS" -> {
-                Color loser = Color.valueOf(p[1]);
-                listener.onRemoteLoseOnTime(loser);
-            }
-
-            case "NEW_GAME" -> {
-                int base = Integer.parseInt(p[1]);
-                int inc = Integer.parseInt(p[2]);
-                TimeControl tc = new TimeControl(base, inc, (base / 60) + "+" + inc);
-                this.timeControl = tc;
-                listener.onRemoteNewGame(tc);
-            }
-
-            default -> listener.onInfo("Ignoring unknown message: " + line);
+        } catch (Exception e) {
+            listener.onError("Failed to parse network message: " + line, e);
         }
     }
 
-    private synchronized void sendRaw(String line) {
-        if (closed || out == null) return;
-        out.println(line);
-        out.flush();
+    private Pos parsePos(String text) {
+        int row = text.charAt(0) - '0';
+        int col = text.charAt(1) - '0';
+        return new Pos(row, col);
+    }
+
+    private String encodePos(Pos p) {
+        return "" + p.row() + p.col();
     }
 
     public void sendMove(Move move, int whiteSeconds, int blackSeconds) {
-        sendRaw("MOVE|"
-                + move.from().row() + "|" + move.from().col() + "|"
-                + move.to().row() + "|" + move.to().col() + "|"
-                + whiteSeconds + "|" + blackSeconds);
+        sendRaw("MOVE|" + encodePos(move.from()) + "|" + encodePos(move.to()) + "|" + whiteSeconds + "|" + blackSeconds);
     }
 
     public void sendDrawOffer() {
@@ -201,8 +232,12 @@ public final class MultiplayerSession implements AutoCloseable {
         sendRaw("RESIGN");
     }
 
+    public void sendLoseOnTime(twinknight.core.Color loser) {
+        sendRaw("LOSE_ON_TIME|" + loser.name());
+    }
+
     public void sendUndoRequest() {
-        sendRaw("UNDO_REQ");
+        sendRaw("UNDO_REQUEST");
     }
 
     public void sendUndoAccept() {
@@ -213,24 +248,49 @@ public final class MultiplayerSession implements AutoCloseable {
         sendRaw("UNDO_DECLINE");
     }
 
-    public void sendLoseOnTime(Color loser) {
-        sendRaw("TIME_LOSS|" + loser.name());
-    }
-
     public void sendNewGame(TimeControl tc) {
+        agreedTimeControl = tc;
         sendRaw("NEW_GAME|" + tc.baseSeconds() + "|" + tc.incrementSeconds());
     }
 
-    public Color getLocalColor() {
-        return localColor;
+    public void sendRematchRequest() {
+        sendRaw("REMATCH_REQUEST");
     }
 
-    public TimeControl getTimeControl() {
-        return timeControl;
+    public void sendRematchAccept() {
+        sendRaw("REMATCH_ACCEPT");
     }
 
-    public boolean isHost() {
-        return host;
+    public void sendRematchDecline() {
+        sendRaw("REMATCH_DECLINE");
+    }
+
+    public void sendLeave() {
+        if (closed || leaveSent) return;
+        leaveSent = true;
+        sendRaw("LEAVE");
+    }
+
+    public synchronized void leaveSession() {
+        if (closed) return;
+        try {
+            sendLeave();
+        } catch (Exception ignored) {
+        }
+        close();
+    }
+
+    private synchronized void sendRaw(String text) {
+        if (closed || out == null) return;
+        try {
+            out.write(text);
+            out.newLine();
+            out.flush();
+        } catch (IOException e) {
+            if (!closed) {
+                listener.onError("Failed to send network message.", e);
+            }
+        }
     }
 
     @Override
@@ -238,9 +298,24 @@ public final class MultiplayerSession implements AutoCloseable {
         if (closed) return;
         closed = true;
 
-        try { if (in != null) in.close(); } catch (Exception ignored) {}
-        try { if (out != null) out.close(); } catch (Exception ignored) {}
-        try { if (socket != null) socket.close(); } catch (Exception ignored) {}
-        try { if (serverSocket != null) serverSocket.close(); } catch (Exception ignored) {}
+        try {
+            if (in != null) in.close();
+        } catch (IOException ignored) {
+        }
+
+        try {
+            if (out != null) out.close();
+        } catch (IOException ignored) {
+        }
+
+        try {
+            if (socket != null) socket.close();
+        } catch (IOException ignored) {
+        }
+
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (IOException ignored) {
+        }
     }
 }
