@@ -11,6 +11,7 @@ import javafx.scene.paint.Color;
 import javafx.util.Duration;
 import twinknight.core.ChessBoard;
 import twinknight.core.ChessGame;
+import twinknight.core.FischerRandomGame;
 import twinknight.core.Move;
 import twinknight.core.Pos;
 import twinknight.core.TimeControl;
@@ -30,7 +31,9 @@ import java.util.Set;
 
 public class BoardView extends BorderPane {
 
-    private final ChessGame game;
+    private ChessGame game;
+    private final ChessGame standardGame;
+    private final FischerRandomGame fischerGame = new FischerRandomGame();
     private final Runnable onExitToOpeningMenu;
 
     private final GridPane grid = new GridPane();
@@ -88,6 +91,7 @@ public class BoardView extends BorderPane {
 
     public BoardView(ChessGame game, Runnable onExitToOpeningMenu) {
         this.game = game;
+        this.standardGame = game;
         this.onExitToOpeningMenu = onExitToOpeningMenu;
 
         if (selectedTimeControl == null) {
@@ -460,6 +464,7 @@ public class BoardView extends BorderPane {
         title.setStyle("-fx-font-size: 18px; -fx-font-weight: 900;");
 
         Button overTheBoardBtn = classyButton("OVER THE BOARD");
+        Button fischerBtn = classyButton("FISCHER RANDOM");
         Button multiplayerBtn = classyButton("MULTIPLAYER");
         Button helpBtn = classyButton("HELP");
         Button settingsBtn = classyButton("SETTINGS");
@@ -467,8 +472,19 @@ public class BoardView extends BorderPane {
 
         overTheBoardBtn.setOnAction(e -> {
             cleanupMultiplayer();
+            game = standardGame;
             modeName = "OVER THE BOARD";
             startGameFromOverlay();
+        });
+
+        fischerBtn.setOnAction(e -> {
+            cleanupMultiplayer();
+            game = fischerGame;
+            modeName = "FISCHER RANDOM 960";
+            startGameFromOverlay();
+            if (gameLabel != null) {
+                gameLabel.setText(fischerGame.getPositionDescription());
+            }
         });
 
         multiplayerBtn.setOnAction(e -> openMultiplayerDialog());
@@ -484,7 +500,7 @@ public class BoardView extends BorderPane {
             onExitToOpeningMenu.run();
         });
 
-        VBox box = new VBox(14, title, overTheBoardBtn, multiplayerBtn, helpBtn, settingsBtn, backBtn);
+        VBox box = new VBox(14, title, overTheBoardBtn, fischerBtn, multiplayerBtn, helpBtn, settingsBtn, backBtn);
         box.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         box.setPadding(new Insets(20));
         box.setPrefWidth(260);
@@ -1492,20 +1508,16 @@ public class BoardView extends BorderPane {
             return;
         }
 
-        if (clicked != null && clicked.getColor() == game.getTurn()) {
-            selected = p;
-            legalTargets = game.legalDestinations(selected);
-            refresh();
-            return;
-        }
-
+        // Check legal targets FIRST — this allows the Chess960 king→rook castling
+        // gesture to fire even though the rook is a friendly piece.
         if (legalTargets != null && legalTargets.contains(p)) {
             twinknight.core.Color mover = game.getTurn();
 
             Piece movingPiece = board.get(selected);
             Piece targetPiece = board.get(p);
 
-            boolean wasCapture = targetPiece != null;
+            boolean wasCapture = targetPiece != null
+                    && targetPiece.getColor() != game.getTurn(); // exclude own rook in Chess960
             boolean wasPromotion = isPromotionMove(movingPiece, p);
 
             Move move = new Move(selected, p);
@@ -1527,6 +1539,19 @@ public class BoardView extends BorderPane {
                     multiplayer.sendMove(move, whiteSeconds, blackSeconds);
                 }
             }
+
+            selected = null;
+            legalTargets = Collections.emptySet();
+            refresh();
+            return;
+        }
+
+        // Re-select a different friendly piece
+        if (clicked != null && clicked.getColor() == game.getTurn()) {
+            selected = p;
+            legalTargets = game.legalDestinations(selected);
+            refresh();
+            return;
         }
 
         selected = null;

@@ -7,7 +7,7 @@ import java.util.*;
 public class ChessGame {
     public enum ResultType { ONGOING, WHITE_WIN, BLACK_WIN, DRAW }
 
-    private final ChessBoard board = new ChessBoard();
+    protected ChessBoard board = new ChessBoard();
     private Color turn = Color.WHITE;
 
     private final List<String> plies = new ArrayList<>();
@@ -18,9 +18,9 @@ public class ChessGame {
     private String resultReason = "";
 
     // Castling rights
-    private boolean whiteKingMoved, blackKingMoved;
-    private boolean whiteARookMoved, whiteHRookMoved;
-    private boolean blackARookMoved, blackHRookMoved;
+    protected boolean whiteKingMoved, blackKingMoved;
+    protected boolean whiteARookMoved, whiteHRookMoved;
+    protected boolean blackARookMoved, blackHRookMoved;
 
     // En passant
     private Pos enPassantTarget = null;
@@ -302,6 +302,11 @@ public class ChessGame {
 
         drawOfferFrom = null;
 
+        placePieces();
+        bumpRepetitionKey();
+    }
+
+    protected void placePieces() {
         for (int c = 0; c < 8; c++) {
             board.set(new Pos(1, c), new Pawn(Color.BLACK));
             board.set(new Pos(6, c), new Pawn(Color.WHITE));
@@ -327,8 +332,6 @@ public class ChessGame {
 
         board.set(new Pos(0,4), new King(Color.BLACK));
         board.set(new Pos(7,4), new King(Color.WHITE));
-
-        bumpRepetitionKey();
     }
 
     public boolean canUndo() {
@@ -676,7 +679,7 @@ public class ChessGame {
         return s.toString();
     }
 
-    private boolean isLegalMove(Move m, Color mover) {
+    protected boolean isLegalMove(Move m, Color mover) {
         if (m == null) return false;
         if (!board.inBounds(m.from()) || !board.inBounds(m.to())) return false;
         if (m.from().equals(m.to())) return false;
@@ -703,13 +706,13 @@ public class ChessGame {
         return !isInCheck(copy, mover);
     }
 
-    private boolean isCastlingMove(Piece piece, Move m) {
+    protected boolean isCastlingMove(Piece piece, Move m) {
         return (piece instanceof King)
                 && m.from().row() == m.to().row()
                 && Math.abs(m.to().col() - m.from().col()) == 2;
     }
 
-    private boolean isLegalCastle(Color mover, Move m) {
+    protected boolean isLegalCastle(Color mover, Move m) {
         int row = (mover == Color.WHITE) ? 7 : 0;
         if (!m.from().equals(new Pos(row, 4))) return false;
 
@@ -752,7 +755,7 @@ public class ChessGame {
         return true;
     }
 
-    private void doCastle(Color mover, Move m) {
+    protected void doCastle(Color mover, Move m) {
         int row = (mover == Color.WHITE) ? 7 : 0;
         boolean kingSide = (m.to().col() == 6);
 
@@ -785,7 +788,7 @@ public class ChessGame {
         return !isInCheck(copy, mover);
     }
 
-    private void updateCastlingRights(Pos from, Pos to, Piece moving, Piece captured) {
+    protected void updateCastlingRights(Pos from, Pos to, Piece moving, Piece captured) {
         if (moving instanceof King) {
             if (moving.getColor() == Color.WHITE) whiteKingMoved = true;
             else blackKingMoved = true;
@@ -831,13 +834,13 @@ public class ChessGame {
         return isInCheck(board, side);
     }
 
-    private boolean isInCheck(ChessBoard b, Color side) {
+    protected boolean isInCheck(ChessBoard b, Color side) {
         Pos king = findKing(b, side);
         if (king == null) return false;
         return isSquareAttacked(b, king, side.opposite());
     }
 
-    private boolean isSquareAttacked(ChessBoard b, Pos square, Color attacker) {
+    protected boolean isSquareAttacked(ChessBoard b, Pos square, Color attacker) {
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
                 Pos from = new Pos(r, c);
