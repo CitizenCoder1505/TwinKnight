@@ -93,22 +93,10 @@ public class GameReplayView extends BorderPane {
         Button endBtn = classyButton("END >|");
         Button backBtn = classyButton("BACK TO DATABASE");
 
-        startBtn.setOnAction(e -> {
-            plyIndex = 0;
-            refreshReplay();
-        });
-        prevBtn.setOnAction(e -> {
-            if (plyIndex > 0) plyIndex--;
-            refreshReplay();
-        });
-        nextBtn.setOnAction(e -> {
-            if (plyIndex < record.sanMoves().size()) plyIndex++;
-            refreshReplay();
-        });
-        endBtn.setOnAction(e -> {
-            plyIndex = record.sanMoves().size();
-            refreshReplay();
-        });
+        startBtn.setOnAction(e -> navigateToPly(0));
+        prevBtn.setOnAction(e -> navigateToPly(Math.max(0, plyIndex - 1)));
+        nextBtn.setOnAction(e -> navigateToPly(Math.min(record.sanMoves().size(), plyIndex + 1)));
+        endBtn.setOnAction(e -> navigateToPly(record.sanMoves().size()));
         backBtn.setOnAction(e -> onBack.run());
 
         startBtn.setPrefWidth(120);
@@ -209,6 +197,31 @@ public class GameReplayView extends BorderPane {
         drawBoard();
     }
 
+    private void navigateToPly(int newPlyIndex) {
+        if (newPlyIndex == plyIndex) return;
+
+        int previous = plyIndex;
+        plyIndex = newPlyIndex;
+        refreshReplay();
+        playReplayStepSound(previous, newPlyIndex);
+    }
+
+    private void playReplayStepSound(int previousPly, int newPly) {
+        if (newPly <= 0 || record.sanMoves().isEmpty()) return;
+
+        int soundPly = newPly > previousPly ? newPly : previousPly;
+        if (soundPly <= 0 || soundPly > record.sanMoves().size()) return;
+
+        String san = record.sanMoves().get(soundPly - 1);
+        if (san.contains("=")) {
+            SoundManager.getInstance().playPromotion();
+        } else if (san.contains("x")) {
+            SoundManager.getInstance().playCapture();
+        } else {
+            SoundManager.getInstance().playMove();
+        }
+    }
+
     private String buildMovesText(int loaded, int brokenAt) {
         StringBuilder sb = new StringBuilder();
         List<String> san = replayGame.getPlies();
@@ -232,6 +245,9 @@ public class GameReplayView extends BorderPane {
     private void drawBoard() {
         grid.getChildren().clear();
         ChessBoard board = replayGame.getChessBoard();
+        Pos lastMoveFrom = replayGame.getLastMoveFrom();
+        Pos lastMoveTo = replayGame.getLastMoveTo();
+        boolean showResultMarkers = plyIndex == record.sanMoves().size() && replayGame.getResultType() != ChessGame.ResultType.ONGOING;
 
         for (int r = 0; r < 8; r++) {
             for (int c = 0; c < 8; c++) {
@@ -243,9 +259,32 @@ public class GameReplayView extends BorderPane {
                 String tileStyle = light
                         ? "linear-gradient(to bottom, rgba(90,92,98,1), rgba(68,70,76,1))"
                         : "linear-gradient(to bottom, rgba(16,17,20,1), rgba(8,9,11,1))";
-                cell.setStyle("-fx-background-color: " + tileStyle + ";");
-
+                String style = "-fx-background-color: " + tileStyle + ";";
                 Piece piece = board.get(p);
+                boolean isCheckedKing = piece instanceof King && replayGame.isInCheck(piece.getColor());
+                boolean isMatedKing = piece instanceof King && showResultMarkers
+                        && ((replayGame.getResultType() == ChessGame.ResultType.WHITE_WIN
+                        && piece.getColor() == twinknight.core.Color.BLACK)
+                        || (replayGame.getResultType() == ChessGame.ResultType.BLACK_WIN
+                        && piece.getColor() == twinknight.core.Color.WHITE));
+
+                boolean isLastMove = (lastMoveFrom != null && lastMoveFrom.equals(p))
+                        || (lastMoveTo != null && lastMoveTo.equals(p));
+                if (isLastMove) {
+                    style += "-fx-background-insets: 0, 3;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(92,151,255,0.20);" +
+                            "-fx-border-color: rgba(120,175,255,0.82);" +
+                            "-fx-border-width: 1.8px;";
+                }
+
+                if (isCheckedKing || isMatedKing) {
+                    style += "-fx-background-insets: 0, 4;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(210,48,48,0.28);" +
+                            "-fx-border-color: rgba(255,88,88,0.92);" +
+                            "-fx-border-width: 2.2px;";
+                }
+                cell.setStyle(style);
+
                 Label pieceLabel = new Label(pieceToChar(piece));
                 pieceLabel.setStyle("-fx-font-size: 44px; -fx-font-weight: 900;");
 
@@ -259,10 +298,50 @@ public class GameReplayView extends BorderPane {
                 }
 
                 cell.getChildren().add(pieceLabel);
+                addResultMarker(cell, piece, showResultMarkers);
                 addBoardCoordinates(cell, r, c, light);
                 grid.add(cell, c, r);
             }
         }
+    }
+
+    private void addResultMarker(StackPane cell, Piece piece, boolean showResultMarkers) {
+        if (!showResultMarkers || !(piece instanceof King)) return;
+
+        String marker = null;
+        Color markerColor = Color.rgb(230, 230, 230, 0.95);
+
+        if (replayGame.getResultType() == ChessGame.ResultType.WHITE_WIN) {
+            if (piece.getColor() == twinknight.core.Color.WHITE) {
+                marker = "WIN";
+                markerColor = Color.rgb(255, 215, 90, 0.98);
+            } else {
+                marker = "LOSS";
+                markerColor = Color.rgb(255, 110, 110, 0.98);
+            }
+        } else if (replayGame.getResultType() == ChessGame.ResultType.BLACK_WIN) {
+            if (piece.getColor() == twinknight.core.Color.BLACK) {
+                marker = "WIN";
+                markerColor = Color.rgb(255, 215, 90, 0.98);
+            } else {
+                marker = "LOSS";
+                markerColor = Color.rgb(255, 110, 110, 0.98);
+            }
+        } else if (replayGame.getResultType() == ChessGame.ResultType.DRAW) {
+            marker = "DRAW";
+                markerColor = Color.rgb(210, 210, 215, 0.95);
+        }
+
+        if (marker == null) return;
+
+        Label markerLabel = new Label(marker);
+        markerLabel.setMouseTransparent(true);
+        markerLabel.setTextFill(markerColor);
+        markerLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900;");
+        markerLabel.setEffect(new DropShadow(8, Color.rgb(0, 0, 0, 0.70)));
+        StackPane.setAlignment(markerLabel, javafx.geometry.Pos.TOP_RIGHT);
+        StackPane.setMargin(markerLabel, new Insets(6, 7, 0, 0));
+        cell.getChildren().add(markerLabel);
     }
 
     private void addBoardCoordinates(StackPane cell, int row, int col, boolean lightSquare) {

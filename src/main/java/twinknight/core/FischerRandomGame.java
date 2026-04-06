@@ -263,6 +263,11 @@ public class FischerRandomGame extends ChessGame {
 
     @Override
     public boolean tryMove(Move m) {
+        return tryMove(m, 'Q');
+    }
+
+    @Override
+    public boolean tryMove(Move m, char promotionType) {
         if (m != null && board.inBounds(m.from()) && board.inBounds(m.to())) {
             Piece atFrom = board.get(m.from());
             Piece atTo   = board.get(m.to());
@@ -281,7 +286,7 @@ public class FischerRandomGame extends ChessGame {
                 }
             }
         }
-        return super.tryMove(m);
+        return super.tryMove(m, promotionType);
     }
 
 

@@ -16,6 +16,8 @@ public class ChessGame {
 
     private ResultType resultType = ResultType.ONGOING;
     private String resultReason = "";
+    private Pos lastMoveFrom = null;
+    private Pos lastMoveTo = null;
 
     // Castling rights
     protected boolean whiteKingMoved, blackKingMoved;
@@ -55,6 +57,8 @@ public class ChessGame {
         final Map<String, Integer> repetition;
 
         final Color drawOfferFrom;
+        final Pos lastMoveFrom;
+        final Pos lastMoveTo;
 
         Snapshot(ChessBoard board,
                  Color turn,
@@ -69,7 +73,9 @@ public class ChessGame {
                  Pos enPassantTarget, Pos enPassantVictim,
                  int halfmoveClock,
                  Map<String, Integer> repetition,
-                 Color drawOfferFrom) {
+                 Color drawOfferFrom,
+                 Pos lastMoveFrom,
+                 Pos lastMoveTo) {
 
             this.board = board;
             this.turn = turn;
@@ -93,6 +99,8 @@ public class ChessGame {
             this.repetition = repetition;
 
             this.drawOfferFrom = drawOfferFrom;
+            this.lastMoveFrom = lastMoveFrom;
+            this.lastMoveTo = lastMoveTo;
         }
     }
 
@@ -108,6 +116,8 @@ public class ChessGame {
     public String getStatusLine() { return statusLine; }
     public ResultType getResultType() { return resultType; }
     public String getResultReason() { return resultReason; }
+    public Pos getLastMoveFrom() { return lastMoveFrom; }
+    public Pos getLastMoveTo() { return lastMoveTo; }
     public List<String> getPlies() { return Collections.unmodifiableList(plies); }
 
     public int loadMovesFromSan(List<String> sanMoves) {
@@ -289,6 +299,8 @@ public class ChessGame {
         gameOver = false;
         resultType = ResultType.ONGOING;
         resultReason = "";
+        lastMoveFrom = null;
+        lastMoveTo = null;
 
         whiteKingMoved = blackKingMoved = false;
         whiteARookMoved = whiteHRookMoved = false;
@@ -360,7 +372,9 @@ public class ChessGame {
                 enPassantVictim,
                 halfmoveClock,
                 new HashMap<>(repetition),
-                drawOfferFrom
+                drawOfferFrom,
+                lastMoveFrom,
+                lastMoveTo
         );
     }
 
@@ -399,6 +413,8 @@ public class ChessGame {
         repetition.putAll(s.repetition);
 
         drawOfferFrom = s.drawOfferFrom;
+        lastMoveFrom = s.lastMoveFrom;
+        lastMoveTo = s.lastMoveTo;
     }
 
     public String getMoveListText() {
@@ -461,6 +477,10 @@ public class ChessGame {
     }
 
     public boolean tryMove(Move m) {
+        return tryMove(m, 'Q');
+    }
+
+    public boolean tryMove(Move m, char promotionType) {
         if (m == null || gameOver) return false;
 
         Piece moving = board.get(m.from());
@@ -478,7 +498,8 @@ public class ChessGame {
         boolean promoted = (moving instanceof Pawn)
                 && ((moving.getColor() == Color.WHITE && m.to().row() == 0)
                 || (moving.getColor() == Color.BLACK && m.to().row() == 7));
-        String san = buildSAN(m, moving, captured, isCastle, isEP, promoted);
+        char normalizedPromotionType = normalizePromotionType(promotionType);
+        String san = buildSAN(m, moving, captured, isCastle, isEP, promoted, normalizedPromotionType);
 
         Pos epVictimBefore = enPassantVictim;
 
@@ -497,11 +518,14 @@ public class ChessGame {
             board.move(m.from(), m.to());
         }
 
+        lastMoveFrom = m.from();
+        lastMoveTo = m.to();
+
         if (moving instanceof Pawn) {
             if (moving.getColor() == Color.WHITE && m.to().row() == 0) {
-                board.set(m.to(), new Queen(Color.WHITE));
+                board.set(m.to(), createPromotionPiece(Color.WHITE, normalizedPromotionType));
             } else if (moving.getColor() == Color.BLACK && m.to().row() == 7) {
-                board.set(m.to(), new Queen(Color.BLACK));
+                board.set(m.to(), createPromotionPiece(Color.BLACK, normalizedPromotionType));
             }
         }
 
@@ -567,7 +591,8 @@ public class ChessGame {
         drawOfferFrom = null;
     }
 
-    private String buildSAN(Move m, Piece moving, Piece captured, boolean isCastle, boolean isEP, boolean promoted) {
+    private String buildSAN(Move m, Piece moving, Piece captured, boolean isCastle, boolean isEP,
+                            boolean promoted, char promotionType) {
         if (isCastle) return (m.to().col() == 6) ? "O-O" : "O-O-O";
 
         boolean capture = (captured != null) || isEP;
@@ -581,7 +606,7 @@ public class ChessGame {
             } else {
                 s = to;
             }
-            if (promoted) s += "=Q";
+            if (promoted) s += "=" + promotionType;
             return s;
         }
 
@@ -625,6 +650,22 @@ public class ChessGame {
         if (p instanceof Bishop) return "B";
         if (p instanceof Knight) return "N";
         return "";
+    }
+
+    private char normalizePromotionType(char promotionType) {
+        return switch (Character.toUpperCase(promotionType)) {
+            case 'R', 'N', 'B', 'Q' -> Character.toUpperCase(promotionType);
+            default -> 'Q';
+        };
+    }
+
+    private Piece createPromotionPiece(Color color, char promotionType) {
+        return switch (normalizePromotionType(promotionType)) {
+            case 'R' -> new Rook(color);
+            case 'N' -> new Knight(color);
+            case 'B' -> new Bishop(color);
+            default -> new Queen(color);
+        };
     }
 
     private String toAlg(Pos p) {

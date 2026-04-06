@@ -15,10 +15,8 @@ public abstract class Piece {
         return color;
     }
 
-    /** Movement rule only (no turn/check logic). */
     public abstract boolean canMove(ChessBoard ChessBoard, Pos from, Pos to);
 
-    // ---------- helpers ----------
     protected boolean sameSquare(Pos a, Pos b) {
         return a.row() == b.row() && a.col() == b.col();
     }
@@ -41,7 +39,6 @@ public abstract class Piece {
         return t != null && t.color == this.color;
     }
 
-    /** For rook/bishop/queen: squares between from and to must be empty. */
     protected boolean pathClear(ChessBoard ChessBoard, Pos from, Pos to) {
         int dr = Integer.compare(to.row(), from.row());
         int dc = Integer.compare(to.col(), from.col());

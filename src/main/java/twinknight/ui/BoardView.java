@@ -31,28 +31,37 @@ import java.util.Set;
 
 public class BoardView extends BorderPane {
 
+    private static final SettingsData SHARED_SETTINGS = new SettingsData();
+
     private ChessGame game;
     private final ChessGame standardGame;
     private final FischerRandomGame fischerGame = new FischerRandomGame();
     private final Runnable onExitToOpeningMenu;
 
     private final GridPane grid = new GridPane();
-    private final SettingsData settings = new SettingsData();
+    private final SettingsData settings = SHARED_SETTINGS;
     private Pos selected = null;
     private Set<Pos> legalTargets = Collections.emptySet();
+    private Pos lastMoveFrom = null;   // source square of the last executed move
+    private Pos lastMoveTo   = null;   // destination square of the last executed move
 
     private final Label turnLabel = new Label();
     private final Label gameLabel = new Label();
     private final TextArea movesArea = new TextArea();
 
+    private final Label whiteCapturedLabel = new Label();  // white pieces taken by black
+    private final Label blackCapturedLabel = new Label();  // black pieces taken by white
+
     private final Label blackClock = new Label();
     private final Label whiteClock = new Label();
+    private HBox topBar;
+    private HBox bottomBar;
     private Timeline clockTimer;
 
     private int whiteSeconds = 600;
     private int blackSeconds = 600;
 
-    private static final int TILE = 86;
+    private static final int TILE = 64;
 
     private boolean resultShown = false;
 
@@ -80,14 +89,27 @@ public class BoardView extends BorderPane {
     private boolean undoRequestPending = false;
     private boolean leavingScreen = false;
     private boolean rematchRequestPending = false;
+    private Move pendingPromotionMove;
+    private boolean pendingPromotionCapture;
+    private twinknight.core.Color pendingPromotionMover;
 
     private StackPane themedPopupOverlay;
+    private StackPane settingsOverlay;
     private Label themedPopupTitle;
     private Label themedPopupMessage;
     private Button themedPopupOkBtn;
     private Button themedPopupCancelBtn;
     private Runnable themedPopupOkAction;
     private Runnable themedPopupCancelAction;
+    private StackPane promotionOverlay;
+    private CheckBox settingsMusicEnabledBox;
+    private CheckBox settingsSoundEnabledBox;
+    private CheckBox settingsLoopBox;
+    private ComboBox<String> settingsTrackBox;
+    private Slider settingsMusicSlider;
+    private Slider settingsSoundSlider;
+    private Label settingsMusicValue;
+    private Label settingsSoundValue;
 
     public BoardView(ChessGame game, Runnable onExitToOpeningMenu) {
         this.game = game;
@@ -102,34 +124,51 @@ public class BoardView extends BorderPane {
         applySelectedTimeControl();
 
         setStyle("-fx-background-color: #0b0c10;");
-        setPadding(new Insets(12));
+        setPadding(new Insets(6));
 
         StackPane boardFrame = new StackPane(grid);
-        boardFrame.setPadding(new Insets(16));
+        boardFrame.setPadding(new Insets(10));
         boardFrame.setStyle(
-                "-fx-background-color: linear-gradient(to bottom, #16181d, #0d0f12);" +
-                        "-fx-background-radius: 28px;" +
-                        "-fx-border-radius: 28px;" +
-                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                "-fx-background-color: linear-gradient(to bottom, rgba(28,30,36,0.98), rgba(9,10,13,0.98));" +
+                        "-fx-background-radius: 30px;" +
+                        "-fx-border-radius: 30px;" +
+                        "-fx-border-color: rgba(255,255,255,0.12);" +
                         "-fx-border-width: 1.2px;"
         );
-        boardFrame.setEffect(new DropShadow(35, Color.rgb(0, 0, 0, 0.65)));
+        boardFrame.setEffect(new DropShadow(42, Color.rgb(0, 0, 0, 0.72)));
+
+        // Clip the frame so grid tiles at corners are cut by the rounded border.
+        // Binding keeps the clip in sync as the frame resizes.
+        javafx.scene.shape.Rectangle clip = new javafx.scene.shape.Rectangle();
+        clip.setArcWidth(24);
+        clip.setArcHeight(24);
+        clip.widthProperty().bind(boardFrame.widthProperty());
+        clip.heightProperty().bind(boardFrame.heightProperty());
+        boardFrame.setClip(clip);
 
         styleClockLabel(blackClock);
         styleClockLabel(whiteClock);
 
-        HBox topBar = new HBox(blackClock);
-        topBar.setPadding(new Insets(0, 8, 10, 8));
+        topBar = new HBox(blackClock);
+        topBar.setPadding(new Insets(0, 8, 4, 8));
 
-        HBox bottomBar = new HBox(whiteClock);
-        bottomBar.setPadding(new Insets(10, 8, 0, 8));
+        bottomBar = new HBox(whiteClock);
+        bottomBar.setPadding(new Insets(4, 8, 0, 8));
+        updateClockBarLayout();
 
-        VBox centerColumn = new VBox(topBar, boardFrame, bottomBar);
-        centerColumn.setFillWidth(true);
+        // Captured pieces side panel — sits to the right of the board
+        // filling the empty dark space between the board and the right panel.
+        VBox capturedSidePanel = buildCapturedSidePanel();
+
+        HBox boardRow = new HBox(16, boardFrame, capturedSidePanel);
+        boardRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+        VBox centerColumn = new VBox(topBar, boardRow, bottomBar);
+        centerColumn.setFillWidth(false);
         centerColumn.setAlignment(javafx.geometry.Pos.CENTER);
 
         StackPane centerHolder = new StackPane(centerColumn);
-        centerHolder.setPadding(new Insets(6));
+        centerHolder.setPadding(new Insets(2));
         setCenter(centerHolder);
 
         setRight(buildRightPanel());
@@ -137,10 +176,14 @@ public class BoardView extends BorderPane {
         startOverlay = buildStartOverlay();
         endgameOverlay = buildEndgameOverlay();
         themedPopupOverlay = buildThemedPopupOverlay();
+        promotionOverlay = buildPromotionOverlay();
+        settingsOverlay = buildSettingsOverlay();
 
         centerHolder.getChildren().add(startOverlay);
         centerHolder.getChildren().add(endgameOverlay);
         centerHolder.getChildren().add(themedPopupOverlay);
+        centerHolder.getChildren().add(promotionOverlay);
+        centerHolder.getChildren().add(settingsOverlay);
 
         refreshClocks();
 
@@ -224,6 +267,285 @@ public class BoardView extends BorderPane {
         themedPopupOverlay.setManaged(false);
         themedPopupOkAction = null;
         themedPopupCancelAction = null;
+    }
+
+    private StackPane buildPromotionOverlay() {
+        StackPane overlay = new StackPane();
+        overlay.setVisible(false);
+        overlay.setManaged(false);
+        overlay.setStyle("-fx-background-color: rgba(8,8,12,0.72);");
+
+        Label title = new Label("PROMOTE PAWN");
+        title.setTextFill(javafx.scene.paint.Color.GOLD);
+        title.setStyle("-fx-font-size: 22px; -fx-font-weight: 900;");
+
+        Label subtitle = new Label("Choose a piece");
+        subtitle.setTextFill(javafx.scene.paint.Color.rgb(235,235,235,0.92));
+        subtitle.setStyle("-fx-font-size: 14px; -fx-font-weight: 700;");
+
+        Button queenBtn = classyButton("QUEEN");
+        Button rookBtn = classyButton("ROOK");
+        Button bishopBtn = classyButton("BISHOP");
+        Button knightBtn = classyButton("KNIGHT");
+        Button cancelBtn = classyButton("CANCEL");
+
+        for (Button button : List.of(queenBtn, rookBtn, bishopBtn, knightBtn, cancelBtn)) {
+            button.setPrefWidth(118);
+        }
+
+        queenBtn.setOnAction(e -> completePromotionChoice('Q'));
+        rookBtn.setOnAction(e -> completePromotionChoice('R'));
+        bishopBtn.setOnAction(e -> completePromotionChoice('B'));
+        knightBtn.setOnAction(e -> completePromotionChoice('N'));
+        cancelBtn.setOnAction(e -> cancelPromotionChoice());
+
+        HBox choices = new HBox(12, queenBtn, rookBtn, bishopBtn, knightBtn);
+        choices.setAlignment(javafx.geometry.Pos.CENTER);
+
+        VBox panel = new VBox(18, title, subtitle, choices, cancelBtn);
+        panel.setAlignment(javafx.geometry.Pos.CENTER);
+        panel.setPadding(new Insets(28));
+        panel.setMaxWidth(620);
+        panel.setStyle(
+                "-fx-background-color: linear-gradient(to bottom, rgba(22,24,29,0.97), rgba(10,12,16,0.97));" +
+                        "-fx-background-radius: 26px;" +
+                        "-fx-border-radius: 26px;" +
+                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                        "-fx-border-width: 1.2px;"
+        );
+        panel.setEffect(new DropShadow(30, Color.rgb(0, 0, 0, 0.65)));
+
+        overlay.getChildren().add(panel);
+        return overlay;
+    }
+
+    private StackPane buildSettingsOverlay() {
+        StackPane overlay = new StackPane();
+        overlay.setVisible(false);
+        overlay.setManaged(false);
+        overlay.setStyle("-fx-background-color: rgba(8,8,12,0.76);");
+
+        Label title = new Label("AUDIO CHAMBER");
+        title.setTextFill(Color.rgb(255, 222, 130, 0.96));
+        title.setStyle("-fx-font-size: 24px; -fx-font-weight: 900;");
+
+        Label subtitle = new Label("Refine the atmosphere of the match");
+        subtitle.setTextFill(Color.rgb(220, 220, 220, 0.88));
+        subtitle.setStyle("-fx-font-size: 13px; -fx-font-weight: 700;");
+
+        settingsMusicEnabledBox = styledCheckBox("Enable music");
+        settingsSoundEnabledBox = styledCheckBox("Enable sound");
+        settingsLoopBox = styledCheckBox("Loop selected music");
+
+        settingsTrackBox = new ComboBox<>();
+        settingsTrackBox.getItems().addAll(MusicManager.getInstance().getTrackNames());
+        settingsTrackBox.setMaxWidth(Double.MAX_VALUE);
+        settingsTrackBox.setStyle(
+                "-fx-background-color: rgba(255,255,255,0.07);" +
+                        "-fx-background-radius: 14px;" +
+                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                        "-fx-border-radius: 14px;" +
+                        "-fx-text-fill: white;" +
+                        "-fx-font-size: 13px;" +
+                        "-fx-font-weight: 700;"
+        );
+
+        settingsMusicSlider = buildSettingsSlider();
+        settingsSoundSlider = buildSettingsSlider();
+        settingsMusicValue = settingsValueLabel();
+        settingsSoundValue = settingsValueLabel();
+        settingsMusicSlider.valueProperty().addListener((obs, oldV, newV) ->
+                settingsMusicValue.setText(newV.intValue() + "%"));
+        settingsSoundSlider.valueProperty().addListener((obs, oldV, newV) ->
+                settingsSoundValue.setText(newV.intValue() + "%"));
+
+        Button previewBtn = classyButton("PREVIEW");
+        previewBtn.setOnAction(e -> previewSettingsAudio());
+        Button saveBtn = classyButton("SAVE");
+        saveBtn.setOnAction(e -> saveSettingsOverlay());
+        Button closeBtn = classyButton("CLOSE");
+        closeBtn.setOnAction(e -> hideSettingsOverlay());
+
+        VBox toggles = new VBox(10, settingsMusicEnabledBox, settingsSoundEnabledBox, settingsLoopBox);
+        VBox leftColumn = settingsSection(
+                "Playback",
+                toggles,
+                labeledSetting("Select Music", settingsTrackBox),
+                previewBtn
+        );
+
+        HBox musicRow = new HBox(12, settingsMusicSlider, settingsMusicValue);
+        musicRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        HBox soundRow = new HBox(12, settingsSoundSlider, settingsSoundValue);
+        soundRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+        VBox rightColumn = settingsSection(
+                "Mix",
+                labeledSetting("Music Volume", musicRow),
+                labeledSetting("Sound Volume", soundRow)
+        );
+
+        HBox contentRow = new HBox(18, leftColumn, rightColumn);
+        contentRow.setAlignment(javafx.geometry.Pos.TOP_CENTER);
+
+        HBox buttonRow = new HBox(12, saveBtn, closeBtn);
+        buttonRow.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+
+        VBox panel = new VBox(18, title, subtitle, contentRow, buttonRow);
+        panel.setPadding(new Insets(28));
+        panel.setMaxWidth(760);
+        panel.setStyle(
+                "-fx-background-color: linear-gradient(to bottom, rgba(20,22,28,0.98), rgba(9,11,15,0.98));" +
+                        "-fx-background-radius: 28px;" +
+                        "-fx-border-radius: 28px;" +
+                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                        "-fx-border-width: 1.2px;"
+        );
+        panel.setEffect(new DropShadow(34, Color.rgb(0, 0, 0, 0.68)));
+
+        overlay.getChildren().add(panel);
+        return overlay;
+    }
+
+    private VBox settingsSection(String titleText, javafx.scene.Node... content) {
+        Label title = new Label(titleText.toUpperCase());
+        title.setTextFill(Color.rgb(255, 213, 102, 0.94));
+        title.setStyle("-fx-font-size: 14px; -fx-font-weight: 900;");
+
+        VBox box = new VBox(12);
+        box.getChildren().add(title);
+        box.getChildren().addAll(content);
+        box.setPadding(new Insets(16));
+        box.setPrefWidth(330);
+        box.setStyle(
+                "-fx-background-color: rgba(255,255,255,0.05);" +
+                        "-fx-background-radius: 18px;" +
+                        "-fx-border-color: rgba(255,255,255,0.08);" +
+                        "-fx-border-radius: 18px;"
+        );
+        return box;
+    }
+
+    private VBox labeledSetting(String labelText, javafx.scene.Node control) {
+        Label label = new Label(labelText);
+        label.setTextFill(Color.rgb(235, 235, 235, 0.92));
+        label.setStyle("-fx-font-size: 12px; -fx-font-weight: 800;");
+
+        VBox box = new VBox(8, label, control);
+        return box;
+    }
+
+    private CheckBox styledCheckBox(String text) {
+        CheckBox box = new CheckBox(text);
+        box.setTextFill(Color.rgb(238, 238, 238, 0.94));
+        box.setStyle("-fx-font-size: 13px; -fx-font-weight: 800;");
+        return box;
+    }
+
+    private Slider buildSettingsSlider() {
+        Slider slider = new Slider(0, 100, 50);
+        slider.setShowTickLabels(false);
+        slider.setShowTickMarks(false);
+        slider.setMajorTickUnit(25);
+        slider.setBlockIncrement(5);
+        return slider;
+    }
+
+    private Label settingsValueLabel() {
+        Label label = new Label("0%");
+        label.setTextFill(Color.rgb(255, 222, 130, 0.95));
+        label.setStyle("-fx-font-size: 12px; -fx-font-weight: 900;");
+        label.setMinWidth(44);
+        return label;
+    }
+
+    private void refreshSettingsOverlay() {
+        if (settingsMusicEnabledBox == null) return;
+
+        settingsMusicEnabledBox.setSelected(settings.isMusicEnabled());
+        settingsSoundEnabledBox.setSelected(settings.isSoundEnabled());
+        settingsLoopBox.setSelected(settings.isMusicLoop());
+        settingsMusicSlider.setValue(settings.getMusicVolume() * 100.0);
+        settingsSoundSlider.setValue(settings.getSoundVolume() * 100.0);
+        settingsMusicValue.setText((int) settingsMusicSlider.getValue() + "%");
+        settingsSoundValue.setText((int) settingsSoundSlider.getValue() + "%");
+
+        String currentTrack = settings.getSelectedTrack();
+        if (currentTrack != null && settingsTrackBox.getItems().contains(currentTrack)) {
+            settingsTrackBox.setValue(currentTrack);
+        } else if (!settingsTrackBox.getItems().isEmpty()) {
+            settingsTrackBox.setValue(settingsTrackBox.getItems().get(0));
+        }
+    }
+
+    private void previewSettingsAudio() {
+        MusicManager musicManager = MusicManager.getInstance();
+        musicManager.setVolume(settingsMusicSlider.getValue() / 100.0);
+        musicManager.setLoopEnabled(settingsLoopBox.isSelected());
+        musicManager.setMusicEnabled(settingsMusicEnabledBox.isSelected());
+
+        if (settingsMusicEnabledBox.isSelected() && settingsTrackBox.getValue() != null) {
+            musicManager.playTrack(settingsTrackBox.getValue());
+        } else {
+            musicManager.stop();
+        }
+
+        SoundManager.getInstance().setEnabled(settingsSoundEnabledBox.isSelected());
+        SoundManager.getInstance().setVolume(settingsSoundSlider.getValue() / 100.0);
+    }
+
+    private void saveSettingsOverlay() {
+        settings.setMusicEnabled(settingsMusicEnabledBox.isSelected());
+        settings.setSoundEnabled(settingsSoundEnabledBox.isSelected());
+        settings.setMusicLoop(settingsLoopBox.isSelected());
+        settings.setMusicVolume(settingsMusicSlider.getValue() / 100.0);
+        settings.setSoundVolume(settingsSoundSlider.getValue() / 100.0);
+        settings.setSelectedTrack(settingsTrackBox.getValue());
+
+        applyAudioSettings();
+        hideSettingsOverlay();
+        gameLabel.setText("Settings updated");
+    }
+
+    private void hideSettingsOverlay() {
+        settingsOverlay.setVisible(false);
+        settingsOverlay.setManaged(false);
+    }
+
+    private void showPromotionOverlay(Move move, boolean wasCapture, twinknight.core.Color mover) {
+        pendingPromotionMove = move;
+        pendingPromotionCapture = wasCapture;
+        pendingPromotionMover = mover;
+        promotionOverlay.setVisible(true);
+        promotionOverlay.setManaged(true);
+    }
+
+    private void hidePromotionOverlay() {
+        promotionOverlay.setVisible(false);
+        promotionOverlay.setManaged(false);
+    }
+
+    private void cancelPromotionChoice() {
+        pendingPromotionMove = null;
+        pendingPromotionMover = null;
+        hidePromotionOverlay();
+    }
+
+    private void completePromotionChoice(char promotionType) {
+        if (pendingPromotionMove == null || pendingPromotionMover == null) {
+            hidePromotionOverlay();
+            return;
+        }
+
+        Move move = pendingPromotionMove;
+        boolean wasCapture = pendingPromotionCapture;
+        twinknight.core.Color mover = pendingPromotionMover;
+
+        pendingPromotionMove = null;
+        pendingPromotionMover = null;
+        hidePromotionOverlay();
+
+        executeMove(move, mover, wasCapture, true, promotionType);
     }
 
     private void styleClockLabel(Label lbl) {
@@ -387,12 +709,7 @@ public class BoardView extends BorderPane {
         });
 
         exitBtn = classyButton("EXIT");
-        exitBtn.setOnAction(e -> {
-            leavingScreen = true;
-            stopClockIfRunning();
-            cleanupMultiplayer();
-            onExitToOpeningMenu.run();
-        });
+        exitBtn.setOnAction(e -> exitToMainMenu());
 
         undoBtn.setPrefWidth(210);
         offerDrawBtn.setPrefWidth(210);
@@ -494,10 +811,7 @@ public class BoardView extends BorderPane {
         settingsBtn.setOnAction(e -> openSettingsDialog());
 
         backBtn.setOnAction(e -> {
-            leavingScreen = true;
-            stopClockIfRunning();
-            cleanupMultiplayer();
-            onExitToOpeningMenu.run();
+            exitToMainMenu();
         });
 
         VBox box = new VBox(14, title, overTheBoardBtn, fischerBtn, multiplayerBtn, helpBtn, settingsBtn, backBtn);
@@ -527,7 +841,9 @@ public class BoardView extends BorderPane {
         musicManager.setMusicEnabled(settings.isMusicEnabled());
 
         if (settings.getSelectedTrack() != null && !settings.getSelectedTrack().isBlank()) {
-            musicManager.playTrack(settings.getSelectedTrack());
+            if (settings.isMusicEnabled()) {
+                musicManager.playTrack(settings.getSelectedTrack());
+            }
         }
     }
     private void openHelpDialog() {
@@ -661,102 +977,9 @@ public class BoardView extends BorderPane {
         return row;
     }
     private void openSettingsDialog() {
-        Dialog<ButtonType> dialog = new Dialog<>();
-        dialog.setTitle("Settings");
-
-        ButtonType saveType = new ButtonType("Save", ButtonBar.ButtonData.OK_DONE);
-        dialog.getDialogPane().getButtonTypes().addAll(saveType, ButtonType.CANCEL);
-
-        CheckBox musicEnabledBox = new CheckBox("Enable music");
-        musicEnabledBox.setSelected(settings.isMusicEnabled());
-
-        CheckBox soundEnabledBox = new CheckBox("Enable sound");
-        soundEnabledBox.setSelected(settings.isSoundEnabled());
-
-        CheckBox loopBox = new CheckBox("Loop selected music");
-        loopBox.setSelected(settings.isMusicLoop());
-
-        ComboBox<String> trackBox = new ComboBox<>();
-        trackBox.getItems().addAll(MusicManager.getInstance().getTrackNames());
-        trackBox.setMaxWidth(Double.MAX_VALUE);
-
-        String currentTrack = settings.getSelectedTrack();
-        if (currentTrack != null && trackBox.getItems().contains(currentTrack)) {
-            trackBox.setValue(currentTrack);
-        } else if (!trackBox.getItems().isEmpty()) {
-            trackBox.setValue(trackBox.getItems().get(0));
-        }
-
-        Slider musicSlider = new Slider(0, 100, settings.getMusicVolume() * 100.0);
-        musicSlider.setShowTickLabels(true);
-        musicSlider.setShowTickMarks(true);
-        musicSlider.setMajorTickUnit(25);
-        musicSlider.setMinorTickCount(4);
-        musicSlider.setBlockIncrement(5);
-
-        Label musicValue = new Label((int) musicSlider.getValue() + "%");
-        musicSlider.valueProperty().addListener((obs, oldV, newV) ->
-                musicValue.setText(newV.intValue() + "%"));
-
-        Slider soundSlider = new Slider(0, 100, settings.getSoundVolume() * 100.0);
-        soundSlider.setShowTickLabels(true);
-        soundSlider.setShowTickMarks(true);
-        soundSlider.setMajorTickUnit(25);
-        soundSlider.setMinorTickCount(4);
-        soundSlider.setBlockIncrement(5);
-
-        Label soundValue = new Label((int) soundSlider.getValue() + "%");
-        soundSlider.valueProperty().addListener((obs, oldV, newV) ->
-                soundValue.setText(newV.intValue() + "%"));
-
-        Button previewBtn = classyButton("PLAY SELECTED");
-        previewBtn.setOnAction(e -> {
-            String selectedTrack = trackBox.getValue();
-            if (selectedTrack == null) return;
-
-            MusicManager musicManager = MusicManager.getInstance();
-            musicManager.setVolume(musicSlider.getValue() / 100.0);
-            musicManager.setLoopEnabled(loopBox.isSelected());
-            musicManager.setMusicEnabled(musicEnabledBox.isSelected());
-
-            if (musicEnabledBox.isSelected()) {
-                musicManager.playTrack(selectedTrack);
-            } else {
-                musicManager.stop();
-            }
-        });
-
-        VBox content = new VBox(
-                12,
-                new Label("Audio Settings"),
-                musicEnabledBox,
-                soundEnabledBox,
-                loopBox,
-                new Label("Select Music"),
-                trackBox,
-                previewBtn,
-                new Label("Music Volume"),
-                new HBox(10, musicSlider, musicValue),
-                new Label("Sound Volume"),
-                new HBox(10, soundSlider, soundValue)
-        );
-
-        content.setPadding(new Insets(14));
-        dialog.getDialogPane().setContent(content);
-
-        Optional<ButtonType> result = dialog.showAndWait();
-        if (result.isEmpty() || result.get() != saveType) return;
-
-        settings.setMusicEnabled(musicEnabledBox.isSelected());
-        settings.setSoundEnabled(soundEnabledBox.isSelected());
-        settings.setMusicLoop(loopBox.isSelected());
-        settings.setMusicVolume(musicSlider.getValue() / 100.0);
-        settings.setSoundVolume(soundSlider.getValue() / 100.0);
-        settings.setSelectedTrack(trackBox.getValue());
-
-        applyAudioSettings();
-
-        gameLabel.setText("Settings updated");
+        refreshSettingsOverlay();
+        settingsOverlay.setVisible(true);
+        settingsOverlay.setManaged(true);
     }
     private VBox buildTimeControlBox() {
         Label title = new Label("TIME CONTROL");
@@ -1004,6 +1227,103 @@ public class BoardView extends BorderPane {
         return String.format("%02d:%02d", m, s);
     }
 
+    /**
+     * Builds the captured pieces panel that sits to the right of the board.
+     * Shows which pieces each side has lost.
+     */
+    private VBox buildCapturedSidePanel() {
+        Label title = new Label("CAPTURED");
+        title.setTextFill(Color.rgb(200, 200, 200, 0.80));
+        title.setStyle("-fx-font-size: 11px; -fx-font-weight: 900;");
+
+        Label blackTookTitle = new Label("Black took");
+        blackTookTitle.setTextFill(Color.rgb(160, 160, 160, 0.70));
+        blackTookTitle.setStyle("-fx-font-size: 10px; -fx-font-weight: 700;");
+
+        whiteCapturedLabel.setWrapText(true);
+        whiteCapturedLabel.setMaxWidth(110);
+        whiteCapturedLabel.setStyle("-fx-font-size: 15px;");
+        whiteCapturedLabel.setTextFill(Color.rgb(248, 248, 252, 0.92));
+
+        Label whiteTookTitle = new Label("White took");
+        whiteTookTitle.setTextFill(Color.rgb(160, 160, 160, 0.70));
+        whiteTookTitle.setStyle("-fx-font-size: 10px; -fx-font-weight: 700;");
+
+        blackCapturedLabel.setWrapText(true);
+        blackCapturedLabel.setMaxWidth(110);
+        blackCapturedLabel.setStyle("-fx-font-size: 15px;");
+        blackCapturedLabel.setTextFill(Color.rgb(255, 215, 55, 0.92));
+
+        VBox blackCapturedBox = new VBox(6, blackTookTitle, whiteCapturedLabel);
+        blackCapturedBox.setAlignment(javafx.geometry.Pos.TOP_LEFT);
+
+        VBox whiteCapturedBox = new VBox(6, whiteTookTitle, blackCapturedLabel);
+        whiteCapturedBox.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+        BorderPane content = new BorderPane();
+        content.setTop(blackCapturedBox);
+        content.setCenter(whiteCapturedBox);
+        BorderPane.setAlignment(blackCapturedBox, javafx.geometry.Pos.TOP_LEFT);
+        BorderPane.setAlignment(whiteCapturedBox, javafx.geometry.Pos.CENTER_LEFT);
+
+        VBox panel = new VBox(8, title, new Separator(), content);
+        panel.setPadding(new Insets(10, 10, 10, 10));
+        panel.setPrefWidth(120);
+        panel.setMaxWidth(120);
+        panel.setPrefHeight((TILE * 8) + 12);
+        VBox.setVgrow(content, Priority.ALWAYS);
+        panel.setStyle(
+                "-fx-background-color: rgba(16,17,20,0.82);" +
+                        "-fx-background-radius: 14px;" +
+                        "-fx-border-radius: 14px;" +
+                        "-fx-border-color: rgba(255,255,255,0.08);" +
+                        "-fx-border-width: 1px;"
+        );
+        return panel;
+    }
+
+    /**
+     * Counts how many pieces of capturedColor are currently missing from the board
+     * by comparing the live board state to the starting counts.
+     * Returns a string of unicode piece symbols representing what was taken.
+     */
+    private String buildCapturedString(twinknight.core.Color capturedColor) {
+        int pawns = 0, rooks = 0, knights = 0, bishops = 0, queens = 0;
+        ChessBoard b = game.getChessBoard();
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c < 8; c++) {
+                Piece p = b.get(new Pos(r, c));
+                if (p == null || p.getColor() != capturedColor) continue;
+                if (p instanceof Pawn)   pawns++;
+                else if (p instanceof Rook)   rooks++;
+                else if (p instanceof Knight) knights++;
+                else if (p instanceof Bishop) bishops++;
+                else if (p instanceof Queen)  queens++;
+            }
+        }
+        int capP = 8 - pawns;
+        int capR = 2 - rooks;
+        int capN = 2 - knights;
+        int capB = 2 - bishops;
+        int capQ = 1 - queens;
+
+        boolean white = (capturedColor == twinknight.core.Color.WHITE);
+        String pSym = white ? "♙" : "♟";
+        String rSym = white ? "♖" : "♜";
+        String nSym = white ? "♘" : "♞";
+        String bSym = white ? "♗" : "♝";
+        String qSym = white ? "♕" : "♛";
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.max(0, capQ); i++) sb.append(qSym);
+        for (int i = 0; i < Math.max(0, capR); i++) sb.append(rSym);
+        for (int i = 0; i < Math.max(0, capB); i++) sb.append(bSym);
+        for (int i = 0; i < Math.max(0, capN); i++) sb.append(nSym);
+        for (int i = 0; i < Math.max(0, capP); i++) sb.append(pSym);
+
+        return sb.toString();
+    }
+
     private void refresh() {
         if (!gameStarted) {
             turnLabel.setText("Mode: " + modeName + " • " + selectedTimeControl.label());
@@ -1022,36 +1342,82 @@ public class BoardView extends BorderPane {
         syncControls();
         refreshClocks();
 
+        // Update captured piece displays
+        whiteCapturedLabel.setText(buildCapturedString(twinknight.core.Color.WHITE));
+        blackCapturedLabel.setText(buildCapturedString(twinknight.core.Color.BLACK));
+
         grid.getChildren().clear();
         ChessBoard board = game.getChessBoard();
+        boolean flipped = isBoardFlipped();
 
-        for (int r = 0; r < 8; r++) {
-            for (int c = 0; c < 8; c++) {
-                Pos p = new Pos(r, c);
+        for (int visualRow = 0; visualRow < 8; visualRow++) {
+            for (int visualCol = 0; visualCol < 8; visualCol++) {
+
+                // When flipped, visual row 0 = board row 7 (rank 1 at top for black)
+                // and visual col 0 = board col 7 (h-file on the left for black).
+                int boardRow = flipped ? (7 - visualRow) : visualRow;
+                int boardCol = flipped ? (7 - visualCol) : visualCol;
+                Pos p = new Pos(boardRow, boardCol);
 
                 StackPane cell = new StackPane();
                 cell.setPrefSize(TILE, TILE);
+                cell.setMinSize(TILE, TILE);   // lock size — prevents stretching when
+                cell.setMaxSize(TILE, TILE);   // border CSS is toggled on/off
 
-                boolean light = (r + c) % 2 == 0;
+                boolean light = (boardRow + boardCol) % 2 == 0;
                 String tileStyle = light
-                        ? "linear-gradient(to bottom, rgba(90,92,98,1), rgba(68,70,76,1))"
-                        : "linear-gradient(to bottom, rgba(16,17,20,1), rgba(8,9,11,1))";
+                        ? "linear-gradient(to bottom, rgba(114,118,128,1), rgba(79,83,92,1))"
+                        : "linear-gradient(to bottom, rgba(38,42,48,1), rgba(20,23,28,1))";
+                Piece piece = board.get(p);
+                boolean isCheckedKing = piece instanceof King && game.isInCheck(piece.getColor());
 
-                String style = "-fx-background-color: " + tileStyle + ";";
+                String style = "-fx-background-color: " + tileStyle + ";" +
+                        "-fx-border-color: rgba(255,255,255,0.045);" +
+                        "-fx-border-width: 0.55px;";
 
-                if (selected != null && selected.equals(p)) {
-                    style += "-fx-border-color: rgba(255,215,0,0.85); -fx-border-width: 2.2px;";
+                // Last-move highlight — soft blue tint on from and to squares
+                boolean isLastMove = (lastMoveFrom != null && lastMoveFrom.equals(p))
+                        || (lastMoveTo   != null && lastMoveTo.equals(p));
+                if (isLastMove) {
+                    style += "-fx-background-insets: 0, 3;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(92,151,255,0.20);" +
+                            "-fx-border-color: rgba(120,175,255,0.82);" +
+                            "-fx-border-width: 1.8px;";
                 }
 
-                if (legalTargets != null && legalTargets.contains(p)) {
-                    style += "-fx-border-color: rgba(80,200,120,0.65); -fx-border-width: 2.0px;";
+                // Selected piece — gold border (overrides last-move if same square)
+                if (selected != null && selected.equals(p)) {
+                    style += "-fx-background-insets: 0, 3;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(255,215,0,0.18);" +
+                            "-fx-border-color: rgba(255,215,0,0.95);" +
+                            "-fx-border-width: 2.2px;";
+                }
+
+                if (isCheckedKing) {
+                    style += "-fx-background-insets: 0, 4;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(210,48,48,0.28);" +
+                            "-fx-border-color: rgba(255,88,88,0.92);" +
+                            "-fx-border-width: 2.2px;";
+                }
+
+                // Legal destinations — green border
+                boolean isLegalTarget = legalTargets != null && legalTargets.contains(p);
+                boolean isCaptureTarget = isLegalTarget && game.getChessBoard().get(p) != null && selected != null;
+                if (isLegalTarget && !isCaptureTarget) {
+                    style += "-fx-background-insets: 0, 22;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(123,212,155,0.36);";
+                } else if (isCaptureTarget) {
+                    style += "-fx-background-insets: 0, 5;" +
+                            "-fx-background-color: " + tileStyle + ", rgba(255,120,120,0.16);" +
+                            "-fx-border-color: rgba(255,120,120,0.75);" +
+                            "-fx-border-width: 2px;";
                 }
 
                 cell.setStyle(style);
+                cell.setCursor(javafx.scene.Cursor.HAND);
 
-                Piece piece = board.get(p);
                 Label pieceLabel = new Label(pieceToChar(piece));
-                pieceLabel.setStyle("-fx-font-size: 44px; -fx-font-weight: 900;");
+                pieceLabel.setStyle("-fx-font-size: 42px; -fx-font-weight: 900;");
 
                 if (piece == null) {
                     pieceLabel.setText("");
@@ -1059,47 +1425,80 @@ public class BoardView extends BorderPane {
                 } else if (piece.getColor() == twinknight.core.Color.WHITE) {
                     pieceLabel.setTextFill(Color.rgb(248, 248, 252, 0.98));
                     pieceLabel.setEffect(new javafx.scene.effect.DropShadow(
-                            10, Color.rgb(0, 0, 0, 0.75)
+                            12, Color.rgb(0, 0, 0, 0.82)
                     ));
                 } else {
-                    pieceLabel.setTextFill(Color.rgb(255, 215, 55, 1.0));
-                    pieceLabel.setEffect(null);
+                    pieceLabel.setTextFill(Color.rgb(232, 191, 82, 0.98));
+                    pieceLabel.setEffect(new javafx.scene.effect.DropShadow(
+                            9, Color.rgb(0, 0, 0, 0.60)
+                    ));
                 }
 
                 cell.getChildren().add(pieceLabel);
-                addBoardCoordinates(cell, r, c, light);
+                addBoardCoordinates(cell, visualRow, visualCol, boardRow, boardCol, light, flipped);
                 cell.setOnMouseClicked(e -> onCellClick(p));
-                grid.add(cell, c, r);
+                grid.add(cell, visualCol, visualRow);
             }
         }
 
         showResultPopupIfNeeded();
     }
 
-    private void addBoardCoordinates(StackPane cell, int row, int col, boolean lightSquare) {
-        String textColor = lightSquare ? "rgba(20,20,24,0.72)" : "rgba(255,255,255,0.72)";
+    private void addBoardCoordinates(StackPane cell, int visualRow, int visualCol,
+                                     int boardRow, int boardCol,
+                                     boolean lightSquare, boolean flipped) {
+        String textColor = lightSquare ? "rgba(18,20,24,0.58)" : "rgba(255,255,255,0.60)";
 
-        if (col == 0) {
-            Label rankLabel = new Label(String.valueOf(8 - row));
+        // Rank numbers — drawn on the left edge (visualCol == 0)
+        if (visualCol == 0) {
+            // For white: rank = 8 - boardRow  (rank 8 at top, rank 1 at bottom)
+            // For black: rank = boardRow + 1  (rank 1 at top, rank 8 at bottom)
+            int rank = flipped ? (boardRow + 1) : (8 - boardRow);
+            Label rankLabel = new Label(String.valueOf(rank));
             rankLabel.setMouseTransparent(true);
-            rankLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900; -fx-text-fill: " + textColor + ";");
+            rankLabel.setStyle("-fx-font-size: 10px; -fx-font-weight: 800; -fx-text-fill: " + textColor + ";");
             StackPane.setAlignment(rankLabel, javafx.geometry.Pos.TOP_LEFT);
-            StackPane.setMargin(rankLabel, new Insets(4, 0, 0, 6));
+            StackPane.setMargin(rankLabel, new Insets(5, 0, 0, 7));
             cell.getChildren().add(rankLabel);
         }
 
-        if (row == 7) {
-            Label fileLabel = new Label(String.valueOf((char) ('A' + col)));
+        // File letters — drawn on the bottom edge (visualRow == 7)
+        if (visualRow == 7) {
+            // For white: A on the left (col 0) through H on the right (col 7)
+            // For black: H on the left (boardCol 7) through A on the right (boardCol 0)
+            char file = (char) ('A' + boardCol);
+            Label fileLabel = new Label(String.valueOf(file));
             fileLabel.setMouseTransparent(true);
-            fileLabel.setStyle("-fx-font-size: 11px; -fx-font-weight: 900; -fx-text-fill: " + textColor + ";");
+            fileLabel.setStyle("-fx-font-size: 10px; -fx-font-weight: 800; -fx-text-fill: " + textColor + ";");
             StackPane.setAlignment(fileLabel, javafx.geometry.Pos.BOTTOM_RIGHT);
-            StackPane.setMargin(fileLabel, new Insets(0, 6, 4, 0));
+            StackPane.setMargin(fileLabel, new Insets(0, 7, 5, 0));
             cell.getChildren().add(fileLabel);
         }
     }
 
     private boolean isMyTurn() {
         return !multiplayerMode || game.getTurn() == localSide;
+    }
+
+    // Returns true when the board should be rendered from black's perspective.
+    // Only active in multiplayer when the local player is playing as BLACK.
+    private boolean isBoardFlipped() {
+        return multiplayerMode && localSide == twinknight.core.Color.BLACK;
+    }
+
+    private void updateClockBarLayout() {
+        if (topBar == null || bottomBar == null) return;
+
+        topBar.getChildren().clear();
+        bottomBar.getChildren().clear();
+
+        if (multiplayerMode && localSide == twinknight.core.Color.BLACK) {
+            topBar.getChildren().add(whiteClock);
+            bottomBar.getChildren().add(blackClock);
+        } else {
+            topBar.getChildren().add(blackClock);
+            bottomBar.getChildren().add(whiteClock);
+        }
     }
 
     private void cleanupMultiplayer() {
@@ -1118,6 +1517,14 @@ public class BoardView extends BorderPane {
         localSide = twinknight.core.Color.WHITE;
         undoRequestPending = false;
         rematchRequestPending = false;
+        updateClockBarLayout();
+    }
+
+    private void exitToMainMenu() {
+        leavingScreen = true;
+        stopClockIfRunning();
+        cleanupMultiplayer();
+        onExitToOpeningMenu.run();
     }
 
     private void startMultiplayerGameAfterConnect(twinknight.core.Color assignedColor, TimeControl tc) {
@@ -1135,6 +1542,7 @@ public class BoardView extends BorderPane {
 
         game.reset();
         applySelectedTimeControl();
+        updateClockBarLayout();
 
         startOverlay.setVisible(false);
         startOverlay.setManaged(false);
@@ -1150,8 +1558,16 @@ public class BoardView extends BorderPane {
         legalTargets = Collections.emptySet();
         gameStarted = true;
 
+        if (multiplayerMode) {
+            localSide = localSide.opposite();
+            modeName = "MULTIPLAYER (" + localSide + ")";
+        }
+
         game.reset();
         applySelectedTimeControl();
+        updateClockBarLayout();
+        lastMoveFrom = null;
+        lastMoveTo = null;
 
         endgameOverlay.setVisible(false);
         endgameOverlay.setManaged(false);
@@ -1188,7 +1604,7 @@ public class BoardView extends BorderPane {
             }
 
             @Override
-            public void onRemoteMove(Move move, int remoteWhite, int remoteBlack) {
+            public void onRemoteMove(Move move, int remoteWhite, int remoteBlack, char promotionType) {
                 Platform.runLater(() -> {
                     Piece movingPiece = game.getChessBoard().get(move.from());
                     Piece targetPiece = game.getChessBoard().get(move.to());
@@ -1196,8 +1612,11 @@ public class BoardView extends BorderPane {
                     boolean wasCapture = targetPiece != null;
                     boolean wasPromotion = isPromotionMove(movingPiece, move.to());
 
-                    boolean moved = game.tryMove(move);
+                    boolean moved = game.tryMove(move, promotionType);
                     if (moved) {
+                        lastMoveFrom = move.from();   // record for highlight
+                        lastMoveTo   = move.to();
+
                         whiteSeconds = remoteWhite;
                         blackSeconds = remoteBlack;
 
@@ -1259,7 +1678,10 @@ public class BoardView extends BorderPane {
             @Override
             public void onRemoteResign() {
                 Platform.runLater(() -> {
-                    game.resign(game.getTurn());
+                    // The remote player resigned — their color is always the opposite of our localSide.
+                    // Using game.getTurn() here is wrong: if the opponent resigns on our turn,
+                    // game.getTurn() is our color and we would accidentally resign ourselves.
+                    game.resign(localSide.opposite());
                     stopClockIfRunning();
                     refresh();
                     showResultPopupIfNeeded();
@@ -1493,7 +1915,8 @@ public class BoardView extends BorderPane {
     }
 
     private void onCellClick(Pos p) {
-        if (!gameStarted || startOverlay.isVisible() || game.isGameOver()) return;
+        if (!gameStarted || startOverlay.isVisible() || game.isGameOver()
+                || promotionOverlay.isVisible() || settingsOverlay.isVisible()) return;
         if (!isMyTurn()) return;
 
         ChessBoard board = game.getChessBoard();
@@ -1519,30 +1942,14 @@ public class BoardView extends BorderPane {
             boolean wasCapture = targetPiece != null
                     && targetPiece.getColor() != game.getTurn(); // exclude own rook in Chess960
             boolean wasPromotion = isPromotionMove(movingPiece, p);
-
             Move move = new Move(selected, p);
-            boolean moved = game.tryMove(move);
-            if (moved) {
-                if (mover == twinknight.core.Color.WHITE) {
-                    whiteSeconds += selectedTimeControl.incrementSeconds();
-                } else {
-                    blackSeconds += selectedTimeControl.incrementSeconds();
-                }
 
-                playMoveSound(wasCapture, wasPromotion);
-
-                if (game.isInCheck(game.getTurn())) {
-                    SoundManager.getInstance().playCheck();
-                }
-
-                if (multiplayerMode && multiplayer != null) {
-                    multiplayer.sendMove(move, whiteSeconds, blackSeconds);
-                }
+            if (wasPromotion) {
+                showPromotionOverlay(move, wasCapture, mover);
+                return;
             }
 
-            selected = null;
-            legalTargets = Collections.emptySet();
-            refresh();
+            executeMove(move, mover, wasCapture, false, 'Q');
             return;
         }
 
@@ -1564,6 +1971,35 @@ public class BoardView extends BorderPane {
 
         return (movingPiece.getColor() == twinknight.core.Color.WHITE && destination.row() == 0)
                 || (movingPiece.getColor() == twinknight.core.Color.BLACK && destination.row() == 7);
+    }
+
+    private void executeMove(Move move, twinknight.core.Color mover, boolean wasCapture,
+                             boolean wasPromotion, char promotionType) {
+        boolean moved = game.tryMove(move, promotionType);
+        if (moved) {
+            lastMoveFrom = move.from();
+            lastMoveTo = move.to();
+
+            if (mover == twinknight.core.Color.WHITE) {
+                whiteSeconds += selectedTimeControl.incrementSeconds();
+            } else {
+                blackSeconds += selectedTimeControl.incrementSeconds();
+            }
+
+            playMoveSound(wasCapture, wasPromotion);
+
+            if (game.isInCheck(game.getTurn())) {
+                SoundManager.getInstance().playCheck();
+            }
+
+            if (multiplayerMode && multiplayer != null) {
+                multiplayer.sendMove(move, whiteSeconds, blackSeconds, promotionType);
+            }
+        }
+
+        selected = null;
+        legalTargets = Collections.emptySet();
+        refresh();
     }
 
     private void playMoveSound(boolean wasCapture, boolean wasPromotion) {
@@ -1657,6 +2093,8 @@ public class BoardView extends BorderPane {
         game.reset();
         selected = null;
         legalTargets = Collections.emptySet();
+        lastMoveFrom = null;
+        lastMoveTo   = null;
         resultShown = false;
         gameStarted = false;
 

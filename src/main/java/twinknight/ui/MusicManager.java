@@ -30,6 +30,8 @@ public class MusicManager {
         addTrack("Mozart Eine Kleine Nachtmusik", "/music/k525.mp3");
         addTrack("Mozart Piano Sonata No 16", "/music/k545.mp3");
         addTrack("Beethoven Symphony No 5", "/music/symphony 5.mp3");
+        addTrack("Beethoven Symphony No 9", "/music/symphony 9.mp3");
+        addTrack("Debussy Clair de Lune", "/music/Clair De Lune.mp3");
 
         if (!trackOrder.isEmpty()) {
             currentTrackName = trackOrder.get(0);
@@ -100,6 +102,15 @@ public class MusicManager {
 
     public void playTrack(String trackName) {
         if (trackName == null || trackName.isBlank()) return;
+
+        if (trackName.equals(currentTrackName) && player != null) {
+            player.setVolume(volume);
+            player.setCycleCount(loopEnabled ? MediaPlayer.INDEFINITE : 1);
+            if (musicEnabled && player.getStatus() != MediaPlayer.Status.PLAYING) {
+                player.play();
+            }
+            return;
+        }
 
         currentTrackName = trackName;
 

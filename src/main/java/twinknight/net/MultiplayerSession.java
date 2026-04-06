@@ -19,7 +19,7 @@ public class MultiplayerSession implements Closeable {
     public interface Listener {
         void onInfo(String text);
         void onConnected(twinknight.core.Color assignedColor, TimeControl tc, String peerAddress);
-        void onRemoteMove(Move move, int remoteWhite, int remoteBlack);
+        void onRemoteMove(Move move, int remoteWhite, int remoteBlack, char promotionType);
         void onRemoteDrawOffer();
         void onRemoteDrawAccept();
         void onRemoteDrawDecline();
@@ -161,7 +161,10 @@ public class MultiplayerSession implements Closeable {
                     Pos to = parsePos(parts[2]);
                     int white = Integer.parseInt(parts[3]);
                     int black = Integer.parseInt(parts[4]);
-                    listener.onRemoteMove(new Move(from, to), white, black);
+                    char promotionType = (parts.length >= 6 && !parts[5].isEmpty())
+                            ? parts[5].charAt(0)
+                            : 'Q';
+                    listener.onRemoteMove(new Move(from, to), white, black, promotionType);
                 }
 
                 case "DRAW_OFFER" -> listener.onRemoteDrawOffer();
@@ -213,7 +216,11 @@ public class MultiplayerSession implements Closeable {
     }
 
     public void sendMove(Move move, int whiteSeconds, int blackSeconds) {
-        sendRaw("MOVE|" + encodePos(move.from()) + "|" + encodePos(move.to()) + "|" + whiteSeconds + "|" + blackSeconds);
+        sendMove(move, whiteSeconds, blackSeconds, 'Q');
+    }
+
+    public void sendMove(Move move, int whiteSeconds, int blackSeconds, char promotionType) {
+        sendRaw("MOVE|" + encodePos(move.from()) + "|" + encodePos(move.to()) + "|" + whiteSeconds + "|" + blackSeconds + "|" + Character.toUpperCase(promotionType));
     }
 
     public void sendDrawOffer() {
