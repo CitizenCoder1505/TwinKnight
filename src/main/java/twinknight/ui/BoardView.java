@@ -1537,9 +1537,15 @@ public class BoardView extends BorderPane {
     }
 
     // Returns true when the board should be rendered from black's perspective.
-    // Only active in multiplayer when the local player is playing as BLACK.
+    // In over-the-board mode, the board flips to the side whose turn it is.
+    // In multiplayer, the board stays fixed to the local player's color.
     private boolean isBoardFlipped() {
-        return multiplayerMode && localSide == twinknight.core.Color.BLACK;
+        if (multiplayerMode) {
+            return localSide == twinknight.core.Color.BLACK;
+        }
+        return gameStarted
+                && "OVER THE BOARD".equals(modeName)
+                && game.getTurn() == twinknight.core.Color.BLACK;
     }
 
     private void updateClockBarLayout() {
