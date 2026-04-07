@@ -95,6 +95,7 @@ public class BoardView extends BorderPane {
 
     private StackPane themedPopupOverlay;
     private StackPane settingsOverlay;
+    private StackPane helpOverlay;
     private Label themedPopupTitle;
     private Label themedPopupMessage;
     private Button themedPopupOkBtn;
@@ -110,6 +111,7 @@ public class BoardView extends BorderPane {
     private Slider settingsSoundSlider;
     private Label settingsMusicValue;
     private Label settingsSoundValue;
+    private boolean settingsPreviewDirty = false;
 
     public BoardView(ChessGame game, Runnable onExitToOpeningMenu) {
         this.game = game;
@@ -178,12 +180,14 @@ public class BoardView extends BorderPane {
         themedPopupOverlay = buildThemedPopupOverlay();
         promotionOverlay = buildPromotionOverlay();
         settingsOverlay = buildSettingsOverlay();
+        helpOverlay = buildHelpOverlay();
 
         centerHolder.getChildren().add(startOverlay);
         centerHolder.getChildren().add(endgameOverlay);
         centerHolder.getChildren().add(themedPopupOverlay);
         centerHolder.getChildren().add(promotionOverlay);
         centerHolder.getChildren().add(settingsOverlay);
+        centerHolder.getChildren().add(helpOverlay);
 
         refreshClocks();
 
@@ -354,17 +358,25 @@ public class BoardView extends BorderPane {
         settingsSoundSlider = buildSettingsSlider();
         settingsMusicValue = settingsValueLabel();
         settingsSoundValue = settingsValueLabel();
-        settingsMusicSlider.valueProperty().addListener((obs, oldV, newV) ->
-                settingsMusicValue.setText(newV.intValue() + "%"));
-        settingsSoundSlider.valueProperty().addListener((obs, oldV, newV) ->
-                settingsSoundValue.setText(newV.intValue() + "%"));
+        settingsMusicSlider.valueProperty().addListener((obs, oldV, newV) -> {
+            settingsMusicValue.setText(newV.intValue() + "%");
+            previewSettingsAudioIfOverlayOpen();
+        });
+        settingsSoundSlider.valueProperty().addListener((obs, oldV, newV) -> {
+            settingsSoundValue.setText(newV.intValue() + "%");
+            previewSettingsAudioIfOverlayOpen();
+        });
+        settingsMusicEnabledBox.selectedProperty().addListener((obs, oldV, newV) -> previewSettingsAudioIfOverlayOpen());
+        settingsSoundEnabledBox.selectedProperty().addListener((obs, oldV, newV) -> previewSettingsAudioIfOverlayOpen());
+        settingsLoopBox.selectedProperty().addListener((obs, oldV, newV) -> previewSettingsAudioIfOverlayOpen());
+        settingsTrackBox.valueProperty().addListener((obs, oldV, newV) -> previewSettingsAudioIfOverlayOpen());
 
         Button previewBtn = classyButton("PREVIEW");
         previewBtn.setOnAction(e -> previewSettingsAudio());
         Button saveBtn = classyButton("SAVE");
         saveBtn.setOnAction(e -> saveSettingsOverlay());
         Button closeBtn = classyButton("CLOSE");
-        closeBtn.setOnAction(e -> hideSettingsOverlay());
+        closeBtn.setOnAction(e -> hideSettingsOverlay(true));
 
         VBox toggles = new VBox(10, settingsMusicEnabledBox, settingsSoundEnabledBox, settingsLoopBox);
         VBox leftColumn = settingsSection(
@@ -479,6 +491,7 @@ public class BoardView extends BorderPane {
     }
 
     private void previewSettingsAudio() {
+        settingsPreviewDirty = true;
         MusicManager musicManager = MusicManager.getInstance();
         musicManager.setVolume(settingsMusicSlider.getValue() / 100.0);
         musicManager.setLoopEnabled(settingsLoopBox.isSelected());
@@ -494,6 +507,11 @@ public class BoardView extends BorderPane {
         SoundManager.getInstance().setVolume(settingsSoundSlider.getValue() / 100.0);
     }
 
+    private void previewSettingsAudioIfOverlayOpen() {
+        if (settingsOverlay == null || !settingsOverlay.isVisible()) return;
+        previewSettingsAudio();
+    }
+
     private void saveSettingsOverlay() {
         settings.setMusicEnabled(settingsMusicEnabledBox.isSelected());
         settings.setSoundEnabled(settingsSoundEnabledBox.isSelected());
@@ -503,11 +521,16 @@ public class BoardView extends BorderPane {
         settings.setSelectedTrack(settingsTrackBox.getValue());
 
         applyAudioSettings();
-        hideSettingsOverlay();
+        settingsPreviewDirty = false;
+        hideSettingsOverlay(false);
         gameLabel.setText("Settings updated");
     }
 
-    private void hideSettingsOverlay() {
+    private void hideSettingsOverlay(boolean revertUnsavedPreview) {
+        if (revertUnsavedPreview && settingsPreviewDirty) {
+            applyAudioSettings();
+            settingsPreviewDirty = false;
+        }
         settingsOverlay.setVisible(false);
         settingsOverlay.setManaged(false);
     }
@@ -634,7 +657,8 @@ public class BoardView extends BorderPane {
         acceptDrawBtn = classyButton("ACCEPT DRAW");
         acceptDrawBtn.setOnAction(e -> {
             if (game.hasDrawOffer()) {
-                game.acceptDraw(game.getTurn());
+                twinknight.core.Color acceptingSide = multiplayerMode ? localSide : game.getTurn();
+                game.acceptDraw(acceptingSide);
                 if (multiplayerMode && multiplayer != null) multiplayer.sendDrawAccept();
                 stopClockIfRunning();
                 refresh();
@@ -647,7 +671,8 @@ public class BoardView extends BorderPane {
         declineDrawBtn = classyButton("DECLINE DRAW");
         declineDrawBtn.setOnAction(e -> {
             if (game.hasDrawOffer()) {
-                game.declineDraw(game.getTurn());
+                twinknight.core.Color decliningSide = multiplayerMode ? localSide : game.getTurn();
+                game.declineDraw(decliningSide);
                 if (multiplayerMode && multiplayer != null) multiplayer.sendDrawDecline();
                 refresh();
             }
@@ -846,12 +871,11 @@ public class BoardView extends BorderPane {
             }
         }
     }
-    private void openHelpDialog() {
-        Dialog<ButtonType> dialog = new Dialog<>();
-        dialog.setTitle("Help");
-
-        dialog.getDialogPane().getButtonTypes().add(ButtonType.OK);
-        dialog.getDialogPane().setPrefSize(860, 680);
+    private StackPane buildHelpOverlay() {
+        StackPane overlay = new StackPane();
+        overlay.setVisible(false);
+        overlay.setManaged(false);
+        overlay.setStyle("-fx-background-color: rgba(8,8,12,0.78);");
 
         VBox content = new VBox(14);
         content.setPadding(new Insets(18));
@@ -911,9 +935,38 @@ public class BoardView extends BorderPane {
                 "-fx-background: transparent;" +
                         "-fx-background-color: transparent;"
         );
+        scrollPane.setPrefViewportWidth(820);
+        scrollPane.setPrefViewportHeight(620);
 
-        dialog.getDialogPane().setContent(scrollPane);
-        dialog.showAndWait();
+        Button closeBtn = classyButton("CLOSE");
+        closeBtn.setOnAction(e -> hideHelpOverlay());
+
+        VBox panel = new VBox(16, scrollPane, closeBtn);
+        panel.setAlignment(javafx.geometry.Pos.CENTER);
+        panel.setPadding(new Insets(22));
+        panel.setMaxWidth(900);
+        panel.setMaxHeight(760);
+        panel.setStyle(
+                "-fx-background-color: linear-gradient(to bottom, rgba(18,20,25,0.98), rgba(8,10,14,0.98));" +
+                        "-fx-background-radius: 28px;" +
+                        "-fx-border-radius: 28px;" +
+                        "-fx-border-color: rgba(255,255,255,0.10);" +
+                        "-fx-border-width: 1.2px;"
+        );
+        panel.setEffect(new DropShadow(34, Color.rgb(0, 0, 0, 0.68)));
+
+        overlay.getChildren().add(panel);
+        return overlay;
+    }
+
+    private void openHelpDialog() {
+        helpOverlay.setVisible(true);
+        helpOverlay.setManaged(true);
+    }
+
+    private void hideHelpOverlay() {
+        helpOverlay.setVisible(false);
+        helpOverlay.setManaged(false);
     }
 
     private Label helpSectionTitle(String text) {
@@ -978,6 +1031,7 @@ public class BoardView extends BorderPane {
     }
     private void openSettingsDialog() {
         refreshSettingsOverlay();
+        settingsPreviewDirty = false;
         settingsOverlay.setVisible(true);
         settingsOverlay.setManaged(true);
     }
@@ -1916,7 +1970,8 @@ public class BoardView extends BorderPane {
 
     private void onCellClick(Pos p) {
         if (!gameStarted || startOverlay.isVisible() || game.isGameOver()
-                || promotionOverlay.isVisible() || settingsOverlay.isVisible()) return;
+                || promotionOverlay.isVisible() || settingsOverlay.isVisible()
+                || helpOverlay.isVisible()) return;
         if (!isMyTurn()) return;
 
         ChessBoard board = game.getChessBoard();
