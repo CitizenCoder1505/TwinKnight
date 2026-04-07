@@ -218,13 +218,15 @@ public class BoardView extends BorderPane {
         themedPopupCancelBtn.setPrefWidth(140);
 
         themedPopupOkBtn.setOnAction(e -> {
+            Runnable action = themedPopupOkAction;
             hideThemedPopup();
-            if (themedPopupOkAction != null) themedPopupOkAction.run();
+            if (action != null) action.run();
         });
 
         themedPopupCancelBtn.setOnAction(e -> {
+            Runnable action = themedPopupCancelAction;
             hideThemedPopup();
-            if (themedPopupCancelAction != null) themedPopupCancelAction.run();
+            if (action != null) action.run();
         });
 
         HBox buttonRow = new HBox(14, themedPopupOkBtn, themedPopupCancelBtn);
@@ -1762,8 +1764,22 @@ public class BoardView extends BorderPane {
                             "ACCEPT",
                             "DECLINE",
                             () -> {
-                                game.undo();
-                                if (multiplayer != null) multiplayer.sendUndoAccept();
+                                if (game.undo()) {
+                                    lastMoveFrom = game.getLastMoveFrom();
+                                    lastMoveTo = game.getLastMoveTo();
+                                } else {
+                                    lastMoveFrom = null;
+                                    lastMoveTo = null;
+                                }
+                                selected = null;
+                                legalTargets = Collections.emptySet();
+                                if (multiplayer != null) {
+                                    multiplayer.sendUndoAccept(
+                                            whiteSeconds,
+                                            blackSeconds,
+                                            String.join(",", game.getPlies())
+                                    );
+                                }
                                 refresh();
                             },
                             () -> {
@@ -1774,10 +1790,21 @@ public class BoardView extends BorderPane {
             }
 
             @Override
-            public void onRemoteUndoAccept() {
+            public void onRemoteUndoAccept(int remoteWhite, int remoteBlack, String pliesCsv) {
                 Platform.runLater(() -> {
                     undoRequestPending = false;
-                    game.undo();
+                    if (pliesCsv != null) {
+                        game.reset();
+                        if (!pliesCsv.isBlank()) {
+                            game.loadMovesFromSan(List.of(pliesCsv.split(",")));
+                        }
+                    }
+                    lastMoveFrom = game.getLastMoveFrom();
+                    lastMoveTo = game.getLastMoveTo();
+                    if (remoteWhite >= 0) whiteSeconds = remoteWhite;
+                    if (remoteBlack >= 0) blackSeconds = remoteBlack;
+                    selected = null;
+                    legalTargets = Collections.emptySet();
                     refresh();
                 });
             }

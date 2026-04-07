@@ -26,7 +26,7 @@ public class MultiplayerSession implements Closeable {
         void onRemoteResign();
         void onRemoteLoseOnTime(twinknight.core.Color loser);
         void onRemoteUndoRequest();
-        void onRemoteUndoAccept();
+        void onRemoteUndoAccept(int remoteWhite, int remoteBlack, String pliesCsv);
         void onRemoteUndoDecline();
         void onRemoteNewGame(TimeControl tc);
 
@@ -178,7 +178,12 @@ public class MultiplayerSession implements Closeable {
                 }
 
                 case "UNDO_REQUEST" -> listener.onRemoteUndoRequest();
-                case "UNDO_ACCEPT" -> listener.onRemoteUndoAccept();
+                case "UNDO_ACCEPT" -> {
+                    int white = parts.length >= 2 ? Integer.parseInt(parts[1]) : -1;
+                    int black = parts.length >= 3 ? Integer.parseInt(parts[2]) : -1;
+                    String pliesCsv = parts.length >= 4 ? parts[3] : "";
+                    listener.onRemoteUndoAccept(white, black, pliesCsv);
+                }
                 case "UNDO_DECLINE" -> listener.onRemoteUndoDecline();
 
                 case "NEW_GAME" -> {
@@ -249,6 +254,15 @@ public class MultiplayerSession implements Closeable {
 
     public void sendUndoAccept() {
         sendRaw("UNDO_ACCEPT");
+    }
+
+    public void sendUndoAccept(int whiteSeconds, int blackSeconds) {
+        sendRaw("UNDO_ACCEPT|" + whiteSeconds + "|" + blackSeconds);
+    }
+
+    public void sendUndoAccept(int whiteSeconds, int blackSeconds, String pliesCsv) {
+        String payload = pliesCsv == null ? "" : pliesCsv;
+        sendRaw("UNDO_ACCEPT|" + whiteSeconds + "|" + blackSeconds + "|" + payload);
     }
 
     public void sendUndoDecline() {
